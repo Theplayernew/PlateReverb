@@ -29,6 +29,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libgl-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-icccm4-dev \
             libxcb-dri2-0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcursor-dev libxkbcommon-x11-dev
+      - name: Match egui to nice-plug-egui
+        shell: bash
+        run: ./scripts/sync-egui.sh
       - name: Test
         if: runner.os == 'Linux'
         run: cargo test --release

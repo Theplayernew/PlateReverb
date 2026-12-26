@@ -60,11 +60,14 @@ impl Updater {
     }
 }
 
-fn get(url: &str) -> Result<ureq::Response, String> {
+fn get(url: &str) -> Result<ureq::Body, String> {
     ureq::get(url)
-        .set("User-Agent", "PlateReverb-updater")
-        .timeout(Duration::from_secs(120))
+        .header("User-Agent", "PlateReverb-updater")
+        .config()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .build()
         .call()
+        .map(|r| r.into_body())
         .map_err(|e| e.to_string())
 }
 
@@ -80,7 +83,7 @@ fn asset_name() -> &'static str {
 
 fn check() -> Result<Status, String> {
     let body = get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))?
-        .into_string()
+        .read_to_string()
         .map_err(|e| e.to_string())?;
     let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let tag = json["tag_name"].as_str().ok_or("no release found")?.to_string();
@@ -110,6 +113,7 @@ fn install(release: &Release) -> Result<Status, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(zipped)).map_err(|e| e.to_string())?;
     let entry = archive
         .file_names()
+        .filter_map(Result::ok)
         .find(|n| n.ends_with(&suffix))
         .ok_or("release does not contain this plugin")?
         .to_string();

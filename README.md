@@ -20,8 +20,12 @@ The macOS build is unsigned. If it won't load, run `xattr -cr` on it.
 
 ## Build
 
-You need Rust 1.95 or newer.
+You need the latest stable Rust (`rustup update stable`).
 
+    cargo update
+    ./scripts/sync-egui.sh
     cargo xtask bundle plate_reverb --release
+
+`cargo update` pulls the newest dependencies. The script then locks `egui` to the version `nice-plug-egui` uses, so run it after every `cargo update`.
 
 The plugin ends up in `target/bundled`. On Linux, you'll also need the packages listed in [the workflow](.github/workflows/build.yml).
