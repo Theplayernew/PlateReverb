@@ -75,7 +75,7 @@ pub fn create(params: Arc<PlateParams>, shared: Arc<Shared>) -> Option<PlateEdit
         input: Analyzer::new(),
         selected: 1,
         last_frame: Instant::now(),
-        updater: Updater::shared(),
+        updater: Updater::default(),
         levels: [0.0; 2],
         naming: None,
         preset_error: None,
@@ -278,7 +278,13 @@ fn grey_out(ui: &egui::Ui) {
 fn power_button(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams) {
     let on = params.enabled();
     let area = Rect::from_center_size(r.center(), vec2(32.0, 32.0));
-    let tip = if on { "Turn off" } else { "Turn on" };
+    let tip = if params.bypass.value() {
+        "Bypassed by the host"
+    } else if on {
+        "Turn off"
+    } else {
+        "Turn on"
+    };
     let resp = ui.interact(area, egui::Id::unique("power"), Sense::click()).on_hover_text(tip);
     if resp.clicked() {
         setter.begin_set_parameter(&params.power);
@@ -538,7 +544,6 @@ fn paint_meter(p: &egui::Painter, r: Rect, levels: [f32; 2]) {
 /// What a drag on the decay graph is changing.
 #[derive(Clone, Copy, PartialEq)]
 enum Grab {
-    Start,
     PreDelay,
     Time,
     Damping,
@@ -589,38 +594,37 @@ fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateP
     let rt = params.time.value();
     let rt_high = engine::decay_time(rt as f64, params.damping.value() as f64, HIGH_HZ, sr as f64) as f32;
 
-    let start_pt = pos2(x(0.0), plot.bottom());
-    let pre_pt = pos2(x(pd), plot.bottom());
     let peak_pt = pos2(x(pd + 0.01), top);
     let end_pt = pos2(x(pd + rt), plot.bottom());
-    let damp_pt = peak_pt.lerp(pos2(x(pd + rt_high), plot.bottom()), 0.5);
+    let high_end_pt = pos2(x(pd + rt_high), plot.bottom());
 
-    // mouse
+    // 7 interactive nodes along the reverb curve (starting at the peak/start of the reverb)
+    let pts: [(Grab, Pos2, Color32); 7] = [
+        (Grab::PreDelay, peak_pt, ACCENT),
+        (Grab::PreDelay, peak_pt.lerp(pos2(x(pd + rt), plot.bottom()), 0.14), ACCENT),
+        (Grab::Damping, peak_pt.lerp(high_end_pt, 0.28), TEXT),
+        (Grab::Time, peak_pt.lerp(end_pt, 0.40), ACCENT),
+        (Grab::Damping, peak_pt.lerp(high_end_pt, 0.62), TEXT),
+        (Grab::Time, peak_pt.lerp(end_pt, 0.72), ACCENT),
+        (Grab::Time, peak_pt.lerp(end_pt, 0.90), ACCENT),
+    ];
+
     let resp = ui
         .interact(plot.expand(8.0), egui::Id::unique("decay_graph"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::Crosshair);
+
     let grab_at = |pos: Pos2| {
-        let nodes = [
-            (Grab::Start, start_pt, 12.0),
-            (Grab::PreDelay, pre_pt, 12.0),
-            (Grab::Damping, damp_pt, 12.0),
-            (Grab::Time, end_pt, 12.0),
-        ];
-        if let Some((g, _, _)) = nodes
+        if let Some((g, _, _)) = pts
             .iter()
-            .filter(|(_, pt, rad)| pos.distance(*pt) <= *rad)
+            .filter(|(_, pt, _)| pos.distance(*pt) <= 13.0)
             .min_by(|a, b| pos.distance(a.1).total_cmp(&pos.distance(b.1)))
         {
             return *g;
         }
-        let to_high = distance_to_segment(pos, peak_pt, pos2(x(pd + rt_high), plot.bottom()));
+        let to_high = distance_to_segment(pos, peak_pt, high_end_pt);
         let to_tail = distance_to_segment(pos, peak_pt, end_pt);
         if pos.x <= peak_pt.x + 10.0 {
-            if pos.distance(start_pt) < pos.distance(pre_pt) {
-                Grab::Start
-            } else {
-                Grab::PreDelay
-            }
+            Grab::PreDelay
         } else if to_high < 9.0 && to_high < to_tail {
             Grab::Damping
         } else {
@@ -628,25 +632,23 @@ fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateP
         }
     };
     let param_of = |g: Grab| match g {
-        Grab::Start | Grab::PreDelay => &params.predelay,
+        Grab::PreDelay => &params.predelay,
         Grab::Time => &params.time,
         Grab::Damping => &params.damping,
     };
-    // moves the grabbed node/part of the curve to the mouse
     let apply = |g: Grab, pos: Pos2| {
-        let t = ((pos.x - plot.left()) / plot.width() * t_max).max(0.0);
+        let t = (pos.x - plot.left()) / plot.width() * t_max;
         let pd_now = params.predelay.value() * 0.001;
-        // 0 at the top of the tail, 1 at silence
         let depth = ((pos.y - top) / (plot.bottom() - top)).clamp(0.05, 1.0);
         let length = 0.01 + (t - pd_now - 0.01).max(0.0) / depth;
         let value = match g {
-            Grab::Start | Grab::PreDelay => (t * 1000.0).clamp(0.0, 250.0),
-            // stop at the right edge; the axis grows on release
+            Grab::PreDelay => (t * 1000.0).clamp(0.0, 250.0),
             Grab::Time => length.min(t_max - pd_now).clamp(0.1, 20.0),
             Grab::Damping => damping_for(length as f64, params.time.value() as f64, sr as f64),
         };
         setter.set_parameter(param_of(g), value);
     };
+
     if resp.drag_started() {
         let origin = ui.input(|i| i.pointer.press_origin());
         let origin = origin.map(|o| match ui.ctx().layer_transform_from_global(resp.layer_id) {
@@ -684,7 +686,7 @@ fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateP
     p.text(
         pos2(r.center().x, inner.top() + 8.0),
         Align2::CENTER_CENTER,
-        "drag points: start / pre-delay · peak · damping · tail",
+        "drag: start = pre-delay · tail = time · dashed = damping",
         font(10.0),
         MUTED,
     );
@@ -710,6 +712,7 @@ fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateP
         p.line_segment([pos2(plot.left(), yy), pos2(plot.right(), yy)], Stroke::new(1.0, GRID));
     }
 
+    let start = pos2(x(pd), plot.bottom());
     // filled tail, hatched with vertical lines
     let mut hx = peak_pt.x;
     while hx < end_pt.x {
@@ -719,24 +722,25 @@ fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateP
         hx += 5.0;
     }
     fill_under(ui, &[peak_pt, end_pt], plot.bottom(), ACCENT.gamma_multiply(0.20), ACCENT.gamma_multiply(0.02));
-    p.add(Shape::line(vec![start_pt, pre_pt, peak_pt, end_pt, plot.right_bottom()], Stroke::new(1.6, ACCENT)));
+    p.add(Shape::line(vec![pos2(plot.left(), plot.bottom()), start, peak_pt, end_pt, plot.right_bottom()], Stroke::new(1.6, ACCENT)));
 
     // high-frequency decay, shortened by the damping control
-    let high = [peak_pt, pos2(x(pd + rt_high), plot.bottom())];
+    let high = [peak_pt, high_end_pt];
     p.extend(Shape::dashed_line(&high, Stroke::new(1.4, TEXT.gamma_multiply(0.7)), 2.0, 3.0));
 
     let active_grab = st.drag.map(|(g, ..)| g);
-    let points = [
-        (Grab::Start, start_pt, ACCENT),
-        (Grab::PreDelay, pre_pt, ACCENT),
-        (Grab::Damping, damp_pt, TEXT),
-        (Grab::Time, end_pt, ACCENT),
-    ];
-    for (g, at, col) in points {
-        let selected = active_grab == Some(g);
-        let rad = if selected { 6.0 } else { 4.8 };
-        p.circle_filled(at, rad, if selected { col } else { VIZ_BG });
-        p.circle_stroke(at, rad, Stroke::new(if selected { 2.0 } else { 1.6 }, col));
+    for (idx, (g, at, col)) in pts.iter().enumerate() {
+        let hot = active_grab == Some(*g);
+        let rad = if hot { 6.2 } else { 4.8 };
+        p.circle_filled(*at, rad, if hot { *col } else { VIZ_BG });
+        p.circle_stroke(*at, rad, Stroke::new(if hot { 2.0 } else { 1.6 }, *col));
+        p.text(
+            pos2(at.x, at.y - 10.0),
+            Align2::CENTER_CENTER,
+            &format!("{}", idx + 1),
+            font(9.0),
+            *col,
+        );
     }
 
     let legend = pos2(plot.right(), plot.top() + 6.0);
