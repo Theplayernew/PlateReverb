@@ -2,10 +2,11 @@ mod editor;
 pub mod engine;
 pub mod eq;
 pub mod spectrum;
+pub mod update;
 
 use atomic_float::AtomicF32;
-use nih_plug::prelude::*;
-use nih_plug_egui::EguiState;
+use nice_plug::prelude::*;
+use nice_plug_egui::EguiEditorState;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -16,7 +17,8 @@ pub struct PlateReverb {
     params: Arc<PlateParams>,
     engine: engine::PlateReverb,
     shared: Arc<Shared>,
-    tail_samples: u32,
+    /// 1.0 = active, 0.0 = bypassed; ramped to avoid clicks.
+    active: f64,
     in_scratch: Vec<f32>,
     wet_scratch: Vec<f32>,
 }
@@ -81,9 +83,11 @@ impl BandParamSet {
 
 #[derive(Params)]
 pub struct PlateParams {
-    #[persist = "editor-state"]
-    pub editor_state: Arc<EguiState>,
+    pub editor_state: Arc<EguiEditorState>,
 
+    /// Host bypass (Cubase's bypass button) and the editor's power button.
+    #[id = "bypass"]
+    pub bypass: BoolParam,
     #[id = "predelay"]
     pub predelay: FloatParam,
     #[id = "time"]
@@ -94,6 +98,8 @@ pub struct PlateParams {
     pub bandwidth: FloatParam,
     #[id = "diffusion"]
     pub diffusion: FloatParam,
+    #[id = "deess"]
+    pub deess: FloatParam,
     #[id = "mod"]
     pub modulation: FloatParam,
     #[id = "lowcut"]
@@ -126,7 +132,8 @@ fn hz(name: &str, default: f32, min: f32, max: f32, skew: f32) -> FloatParam {
 impl Default for PlateParams {
     fn default() -> Self {
         Self {
-            editor_state: EguiState::from_size(editor::WIDTH, editor::HEIGHT),
+            editor_state: EguiEditorState::from_size(editor::size(), 1.0),
+            bypass: BoolParam::new("Bypass", false).make_bypass(),
             predelay: FloatParam::new(
                 "Pre-Delay",
                 10.0,
@@ -141,12 +148,13 @@ impl Default for PlateParams {
             )
             .with_unit(" s")
             .with_value_to_string(formatters::v2s_f32_rounded(2)),
-            damping: hz("Damping", 6000.0, 500.0, 20000.0, 0.3),
-            bandwidth: hz("Bandwidth", 14000.0, 500.0, 20000.0, 0.3),
+            damping: hz("Damping", 5000.0, 500.0, 20000.0, 0.3),
+            bandwidth: hz("Bandwidth", 10000.0, 500.0, 20000.0, 0.3),
             diffusion: pct("Diffusion", 1.0),
-            modulation: pct("Modulation", 0.3),
+            modulation: pct("Modulation", 0.35),
+            deess: pct("De-Ess", 0.7),
             lowcut: hz("Low Cut", 80.0, 20.0, 1000.0, 0.4),
-            highcut: hz("High Cut", 12000.0, 1000.0, 20000.0, 0.4),
+            highcut: hz("High Cut", 10000.0, 1000.0, 20000.0, 0.4),
             width: pct("Width", 1.0),
             mix: pct("Mix", 0.3),
             eq_on: BoolParam::new("Reverb EQ", true),
@@ -165,7 +173,7 @@ impl Default for PlateReverb {
                 input_tap: SampleTap::default(),
                 wet_tap: SampleTap::default(),
             }),
-            tail_samples: 441_000,
+            active: 1.0,
             in_scratch: Vec::new(),
             wet_scratch: Vec::new(),
         }
@@ -181,6 +189,7 @@ impl PlateReverb {
             damp_hz: p.damping.value() as f64,
             bandwidth_hz: p.bandwidth.value() as f64,
             diffusion: p.diffusion.value() as f64,
+            deess: p.deess.value() as f64,
             mod_depth: p.modulation.value() as f64,
             low_cut_hz: p.lowcut.value() as f64,
             high_cut_hz: p.highcut.value() as f64,
@@ -212,6 +221,7 @@ impl Plugin for PlateReverb {
         },
     ];
 
+    type Editor = editor::PlateEditor;
     type SysExMessage = ();
     type BackgroundTask = ();
 
@@ -219,21 +229,21 @@ impl Plugin for PlateReverb {
         self.params.clone()
     }
 
-    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
         editor::create(self.params.clone(), self.shared.clone())
     }
 
-    fn initialize(
+    fn activate(
         &mut self,
         _layout: &AudioIOLayout,
         config: &BufferConfig,
-        _ctx: &mut impl InitContext<Self>,
+        _ctx: &mut impl ActivateContext<Self>,
     ) -> bool {
         let sr = config.sample_rate as f64;
         self.engine.prepare(sr);
+        self.active = if self.params.bypass.value() { 0.0 } else { 1.0 };
         self.engine.set_params(&self.engine_params());
         self.shared.sample_rate.store(config.sample_rate, Ordering::Relaxed);
-        self.tail_samples = (10.0 * sr) as u32;
         let cap = config.max_buffer_size as usize;
         self.in_scratch = Vec::with_capacity(cap);
         self.wet_scratch = Vec::with_capacity(cap);
@@ -257,12 +267,27 @@ impl Plugin for PlateReverb {
         self.in_scratch.clear();
         self.wet_scratch.clear();
 
+        let on = !self.params.bypass.value();
+        let step = 1.0 / (0.01 * self.engine.sample_rate());
+        if !on && self.active == 0.0 {
+            // fully off: drop the tail so it cannot come back on re-enable
+            self.engine.reset();
+            self.engine.wet_l = 0.0;
+            self.engine.wet_r = 0.0;
+        }
         let channels = buffer.as_slice();
         let mono = channels.len() == 1;
         for i in 0..n {
             let l = channels[0][i] as f64;
             let r = if mono { l } else { channels[1][i] as f64 };
-            let (ol, or) = self.engine.process(l, r);
+            // ~10 ms linear crossfade between processed and untouched audio
+            self.active = (self.active + if on { step } else { -step }).clamp(0.0, 1.0);
+            let (ol, or) = if self.active > 0.0 {
+                let (wl, wr) = self.engine.process(l, r);
+                (l + self.active * (wl - l), r + self.active * (wr - r))
+            } else {
+                (l, r)
+            };
             channels[0][i] = ol as f32;
             if !mono {
                 channels[1][i] = or as f32;
@@ -277,7 +302,8 @@ impl Plugin for PlateReverb {
             self.shared.input_tap.push_block(self.in_scratch.iter().copied());
             self.shared.wet_tap.push_block(self.wet_scratch.iter().copied());
         }
-        ProcessStatus::Tail(self.tail_samples)
+        let tail = self.params.time.value() + 0.25;
+        ProcessStatus::Tail((tail * self.engine.sample_rate() as f32) as u32)
     }
 }
 
@@ -297,4 +323,4 @@ impl Vst3Plugin for PlateReverb {
         &[Vst3SubCategory::Fx, Vst3SubCategory::Reverb];
 }
 
-nih_export_vst3!(PlateReverb);
+nice_export_vst3!(PlateReverb);

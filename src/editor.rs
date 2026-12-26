@@ -1,13 +1,15 @@
 //! egui editor: decay preview, spectrum + 5-band graphical reverb EQ, and the knob panels.
 use crate::eq::{self, BandParams, BAND_KINDS, FREQ_MAX, FREQ_MIN, GAIN_RANGE_DB, NUM_BANDS};
 use crate::spectrum::{Analyzer, FLOOR_DB};
+use crate::update::{Status, Updater};
 use crate::{PlateParams, Shared};
-use nih_plug::prelude::*;
-use nih_plug_egui::egui::{
-    self, epaint::StrokeKind, pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape,
+use nice_plug::context::gui::GuiContext;
+use nice_plug::prelude::*;
+use egui::{
+    self, epaint::{shape_transform::adjust_colors, StrokeKind}, pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape,
     Stroke,
 };
-use nih_plug_egui::create_egui_editor;
+use nice_plug_egui::{create_egui_editor, EguiEditor, EguiNiceSettings, Frame, NiceEguiApp, RepaintNotifier};
 use std::f32::consts::PI;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -26,42 +28,81 @@ const SPEC_DB_MIN: f32 = -90.0;
 pub const WIDTH: u32 = 760;
 pub const HEIGHT: u32 = 760;
 
+pub fn size() -> nice_plug::editor::dpi::LogicalSize<f32> {
+    nice_plug::editor::dpi::LogicalSize::new(WIDTH as f32, HEIGHT as f32)
+}
+
+pub struct App {
+    params: Arc<PlateParams>,
+    shared: Arc<Shared>,
+    gui: Option<GuiContext>,
+    st: UiState,
+}
+
 struct UiState {
     wet: Analyzer,
     input: Analyzer,
     selected: usize,
     last_frame: Instant,
+    updater: Updater,
 }
 
-pub fn create(params: Arc<PlateParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
-    let state = UiState {
+pub type PlateEditor = EguiEditor<App>;
+
+pub fn create(params: Arc<PlateParams>, shared: Arc<Shared>) -> Option<PlateEditor> {
+    let st = UiState {
         wet: Analyzer::new(),
         input: Analyzer::new(),
         selected: 1,
         last_frame: Instant::now(),
+        updater: Updater::default(),
     };
     create_egui_editor(
         params.editor_state.clone(),
-        state,
-        |ctx, _| {
-            let mut v = egui::Visuals::dark();
-            v.panel_fill = BG;
-            v.override_text_color = Some(TEXT);
-            v.widgets.inactive.bg_fill = PANEL;
-            v.selection.bg_fill = ACCENT.gamma_multiply(0.5);
-            ctx.set_visuals(v);
-        },
-        move |ctx, setter, st| {
-            let now = Instant::now();
-            let dt = now.duration_since(st.last_frame).as_secs_f32().clamp(0.001, 0.25);
-            st.last_frame = now;
-            st.wet.update(&shared.wet_tap, dt);
-            st.input.update(&shared.input_tap, dt);
-            let sr = shared.sample_rate.load(Ordering::Relaxed).max(8000.0);
+        RepaintNotifier::new(),
+        EguiNiceSettings::new(),
+        App { params, shared, gui: None, st },
+    )
+}
+
+impl NiceEguiApp for App {
+    fn build(
+        &mut self,
+        ctx: egui::Context,
+        gui: GuiContext,
+        _frame: &mut Frame,
+    ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+        let mut v = egui::Visuals::dark();
+        v.panel_fill = BG;
+        v.override_text_color = Some(TEXT);
+        v.widgets.inactive.bg_fill = PANEL;
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.5);
+        ctx.set_visuals(v);
+        self.gui = Some(gui);
+        Ok(())
+    }
+
+    fn editor_closed(&mut self) {
+        self.gui = None;
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut Frame) {
+        let Some(gui) = self.gui.clone() else { return };
+        let setter = &gui.param_setter();
+        let App { params, shared, st, .. } = self;
+        let now = Instant::now();
+        let dt = now.duration_since(st.last_frame).as_secs_f32().clamp(0.001, 0.25);
+        st.last_frame = now;
+        st.wet.update(&shared.wet_tap, dt);
+        st.input.update(&shared.input_tap, dt);
+        let sr = shared.sample_rate.load(Ordering::Relaxed).max(8000.0);
+        let on = !params.bypass.value();
+        // keep the spectrum moving
+        ui.ctx().request_repaint();
 
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(BG))
-                .show(ctx, |ui| {
+                .show(ui, |ui| {
                     let mut r = ui.max_rect().shrink(14.0);
                     let header = take_top(&mut r, 44.0);
                     take_top(&mut r, 4.0);
@@ -75,10 +116,19 @@ pub fn create(params: Arc<PlateParams>, shared: Arc<Shared>) -> Option<Box<dyn E
                     take_top(&mut r, 8.0);
                     let row2 = take_top(&mut r, 150.0);
 
+                    let mut header = header;
+                    let power = Rect::from_min_size(header.min, vec2(44.0, header.height()));
+                    header.min.x += 52.0;
                     paint_header(ui, header);
-                    paint_decay(ui, viz, &params);
-                    eq_graph(ui, setter, graph, &params, st, sr);
-                    band_strip(ui, setter, strip, &params, st.selected);
+                    paint_decay(ui, viz, &*params);
+                    let mut body = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+                    if !on {
+                        body.disable();
+                    }
+                    let ui_top = ui;
+                    let ui = &mut body;
+                    eq_graph(ui, setter, graph, &*params, st, sr);
+                    band_strip(ui, setter, strip, &*params, st.selected);
 
                     let (space, character) = split_h(row1, 0.5, 8.0);
                     knob_panel(
@@ -111,13 +161,65 @@ pub fn create(params: Arc<PlateParams>, shared: Arc<Shared>) -> Option<Box<dyn E
                         &[
                             (&params.damping, "DAMPING"),
                             (&params.bandwidth, "BANDWIDTH"),
+                            (&params.deess, "DE-ESS"),
                             (&params.lowcut, "LOW CUT"),
                             (&params.highcut, "HIGH CUT"),
                         ],
                     );
+
+                    let ui = ui_top;
+                    if !on {
+                        grey_out(ui);
+                    }
+                    let mut top = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+                    power_button(&mut top, setter, power, params);
+                    update_button(&mut top, header, &st.updater);
                 });
-        },
-    )
+    }
+}
+
+/// Desaturate and dim everything painted so far in this layer.
+fn grey_out(ui: &egui::Ui) {
+    let layer = ui.layer_id();
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        for i in 0..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |clipped| {
+                adjust_colors(&mut clipped.shape, |c| {
+                    let [r, g, b, a] = c.to_array();
+                    let l = ((r as u32 * 54 + g as u32 * 183 + b as u32 * 19) >> 8) as u8;
+                    let l = (l as u32 * 3 / 4) as u8;
+                    *c = Color32::from_rgba_premultiplied(l, l, l, a);
+                });
+            });
+        }
+    });
+}
+
+fn power_button(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams) {
+    let on = !params.bypass.value();
+    let area = Rect::from_center_size(r.center(), vec2(32.0, 32.0));
+    let resp = ui
+        .interact(area, egui::Id::unique("power"), Sense::click())
+        .on_hover_text(if on { "Turn off" } else { "Turn on" });
+    if resp.clicked() {
+        setter.begin_set_parameter(&params.bypass);
+        setter.set_parameter(&params.bypass, on);
+        setter.end_set_parameter(&params.bypass);
+    }
+    let col = if on { ACCENT } else { MUTED };
+    let c = area.center();
+    let p = ui.painter();
+    p.circle_filled(c, 15.0, PANEL);
+    p.circle_stroke(c, 15.0, Stroke::new(1.0, col));
+    let arc: Vec<Pos2> = (0..=32)
+        .map(|i| {
+            let a = PI * 0.22 + i as f32 / 32.0 * PI * 1.56;
+            pos2(c.x + 8.0 * a.sin(), c.y - 8.0 * a.cos())
+        })
+        .collect();
+    p.add(Shape::line(arc, Stroke::new(2.0, col)));
+    p.line_segment([pos2(c.x, c.y - 10.0), pos2(c.x, c.y - 2.0)], Stroke::new(2.0, col));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -159,6 +261,20 @@ fn fill_under(ui: &egui::Ui, pts: &[Pos2], base_y: f32, top: Color32, bottom: Co
     ui.painter().add(Shape::mesh(mesh));
 }
 
+/// Wheel movement this frame, in notches (touchpad pixels are scaled to match).
+fn wheel(ui: &egui::Ui) -> f32 {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => Some(delta.y / 50.0),
+                egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                _ => None,
+            })
+            .sum()
+    })
+}
+
 fn panel_frame(ui: &egui::Ui, r: Rect) {
     ui.painter().rect_filled(r, 8.0, PANEL);
     ui.painter().rect_stroke(r.shrink(0.5), 8.0, Stroke::new(1.0, PANEL_EDGE), StrokeKind::Inside);
@@ -171,13 +287,32 @@ fn paint_header(ui: &egui::Ui, r: Rect) {
     let p = ui.painter();
     let a = p.text(r.left_center(), Align2::LEFT_CENTER, "PLATE", font(24.0), TEXT);
     p.text(pos2(a.right() + 8.0, r.center().y), Align2::LEFT_CENTER, "REVERB", font(24.0), ACCENT);
-    p.text(
-        r.right_center(),
-        Align2::RIGHT_CENTER,
-        "STEREO PLATE  ·  5-BAND REVERB EQ  ·  SPECTRUM  ·  64-BIT DSP",
-        font(11.0),
-        MUTED,
-    );
+}
+
+fn update_button(ui: &mut egui::Ui, r: Rect, updater: &Updater) {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let status = updater.status();
+    let (label, enabled) = match &status {
+        Status::Idle => ("Check for updates".to_string(), true),
+        Status::Checking => ("Checking…".to_string(), false),
+        Status::UpToDate => ("Up to date".to_string(), true),
+        Status::Available(rel) => (format!("Install {}", rel.tag), true),
+        Status::Installing => ("Installing…".to_string(), false),
+        Status::Installed => ("Installed: restart your DAW".to_string(), false),
+        Status::Failed(_) => ("Failed: open downloads".to_string(), true),
+    };
+    let mut resp = child.add_enabled(enabled, egui::Button::new(label));
+    if let Status::Failed(e) = &status {
+        resp = resp.on_hover_text(e);
+    }
+    if resp.clicked() {
+        match status {
+            Status::Available(rel) => updater.install(rel),
+            Status::Failed(_) => updater.open_downloads(),
+            _ => updater.check(),
+        }
+    }
+    child.label(egui::RichText::new(crate::update::CURRENT.unwrap_or("dev build")).color(MUTED).size(11.0));
 }
 
 fn paint_decay(ui: &egui::Ui, r: Rect, params: &PlateParams) {
@@ -332,7 +467,7 @@ fn eq_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePara
         let b = &params.eq_bands[i];
         let c = pos2(ax.x_of(b.freq.value()), ax.eq_y(b.gain.value()));
         let hit = Rect::from_center_size(c, vec2(22.0, 22.0));
-        let resp = ui.interact(hit, egui::Id::new(("eq_node", i)), Sense::click_and_drag());
+        let resp = ui.interact(hit, egui::Id::unique(("eq_node", i)), Sense::click_and_drag());
 
         if resp.drag_started() || resp.clicked() {
             st.selected = i;
@@ -357,10 +492,10 @@ fn eq_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePara
             set_f(setter, &b.gain, 0.0);
         }
         if resp.hovered() {
-            let scroll = ui.input(|inp| inp.raw_scroll_delta.y);
+            let scroll = wheel(ui);
             if scroll != 0.0 {
                 st.selected = i;
-                let q = (b.q.value() * (scroll * 0.004).exp()).clamp(eq::Q_MIN as f32, eq::Q_MAX as f32);
+                let q = (b.q.value() * (scroll * 0.2).exp()).clamp(eq::Q_MIN as f32, eq::Q_MAX as f32);
                 set_f(setter, &b.q, q);
             }
         }
@@ -460,7 +595,7 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, cell: Rect,
     let d = knob_r.width().min(knob_r.height());
     let area = Rect::from_center_size(knob_r.center(), vec2(d, d));
 
-    let resp = ui.interact(area, egui::Id::new(("knob", param.name())), Sense::click_and_drag());
+    let resp = ui.interact(area, egui::Id::unique(("knob", param.name())), Sense::click_and_drag());
     let fine = ui.input(|i| i.modifiers.shift);
     if resp.drag_started() {
         setter.begin_set_parameter(param);
@@ -479,9 +614,9 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, cell: Rect,
         setter.end_set_parameter(param);
     }
     if resp.hovered() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        let scroll = wheel(ui);
         if scroll != 0.0 {
-            let step = scroll.signum() * if fine { 0.002 } else { 0.02 };
+            let step = scroll * if fine { 0.002 } else { 0.02 };
             setter.begin_set_parameter(param);
             setter.set_parameter_normalized(param, (param.unmodulated_normalized_value() + step).clamp(0.0, 1.0));
             setter.end_set_parameter(param);
