@@ -1,6 +1,6 @@
 # Plate Reverb
 
-A stereo plate reverb VST3, written in Rust. It has a 5-band EQ for the reverb, a spectrum view, a de-esser and a built-in updater.
+A stereo plate reverb VST3, written in Rust. It has a 5-band EQ for the reverb, a spectrum view, a de-esser, presets and a built-in updater.
 
 ## Install
 
@@ -16,6 +16,7 @@ The macOS build is unsigned. If it won't load, run `xattr -cr` on it.
 
 - Knobs: drag or scroll. Hold Shift for fine steps, double-click to reset.
 - EQ: drag a dot to move it, scroll over it to change Q, double-click to reset its gain.
+- Presets: pick one from the list or step with `<` `>`. **Save** stores your own in `~/.config/PlateReverb/Presets` (Windows: `%APPDATA%`, macOS: `~/Library/Application Support`).
 - The power button (top left) bypasses the plugin.
 
 ## Build

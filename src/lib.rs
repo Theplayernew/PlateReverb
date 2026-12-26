@@ -1,6 +1,7 @@
 mod editor;
 pub mod engine;
 pub mod eq;
+mod preset;
 pub mod spectrum;
 pub mod update;
 
@@ -8,7 +9,7 @@ use atomic_float::AtomicF32;
 use nice_plug::prelude::*;
 use nice_plug_egui::EguiEditorState;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use eq::{BandParams, DEFAULT_FREQS, DEFAULT_QS, GAIN_RANGE_DB, NUM_BANDS};
 use spectrum::SampleTap;
@@ -28,6 +29,8 @@ pub struct Shared {
     pub sample_rate: AtomicF32,
     pub input_tap: SampleTap,
     pub wet_tap: SampleTap,
+    /// Largest output sample per channel since the editor last read it.
+    pub out_peak: [AtomicF32; 2],
 }
 
 #[derive(Params)]
@@ -84,6 +87,9 @@ impl BandParamSet {
 #[derive(Params)]
 pub struct PlateParams {
     pub editor_state: Arc<EguiEditorState>,
+    /// Name of the last loaded or saved preset, stored with the project.
+    #[persist = "preset"]
+    pub preset_name: Arc<RwLock<String>>,
 
     /// Host bypass (Cubase's bypass button) and the editor's power button.
     #[id = "bypass"]
@@ -133,6 +139,7 @@ impl Default for PlateParams {
     fn default() -> Self {
         Self {
             editor_state: EguiEditorState::from_size(editor::size(), 1.0),
+            preset_name: Arc::new(RwLock::new("Init".to_string())),
             bypass: BoolParam::new("Bypass", false).make_bypass(),
             predelay: FloatParam::new(
                 "Pre-Delay",
@@ -172,6 +179,7 @@ impl Default for PlateReverb {
                 sample_rate: AtomicF32::new(44100.0),
                 input_tap: SampleTap::default(),
                 wet_tap: SampleTap::default(),
+                out_peak: [AtomicF32::new(0.0), AtomicF32::new(0.0)],
             }),
             active: 1.0,
             in_scratch: Vec::new(),
@@ -277,6 +285,7 @@ impl Plugin for PlateReverb {
         }
         let channels = buffer.as_slice();
         let mono = channels.len() == 1;
+        let mut peak = [0.0f32; 2];
         for i in 0..n {
             let l = channels[0][i] as f64;
             let r = if mono { l } else { channels[1][i] as f64 };
@@ -292,10 +301,15 @@ impl Plugin for PlateReverb {
             if !mono {
                 channels[1][i] = or as f32;
             }
+            peak = [peak[0].max(ol.abs() as f32), peak[1].max(or.abs() as f32)];
             if gui {
                 self.in_scratch.push((0.5 * (l + r)) as f32);
                 self.wet_scratch.push((0.5 * (self.engine.wet_l + self.engine.wet_r)) as f32);
             }
+        }
+
+        for (shared, p) in self.shared.out_peak.iter().zip(peak) {
+            shared.fetch_max(p, Ordering::Relaxed);
         }
 
         if gui {

@@ -2,7 +2,7 @@
 name = "plate_reverb"
 version = "2.2.0"
 edition = "2021"
-license = "GPL-3.0-only"
+license = "ISC"
 description = "Dattorro plate reverb with a 5-band graphical reverb EQ and spectrum view"
 
 [workspace]

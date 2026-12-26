@@ -3,6 +3,7 @@
 use std::io::{Cursor, Read};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use ureq::ResponseExt;
 
 const REPO: &str = "Theplayernew/PlateReverb";
 /// Tag this binary was built for; set by the release workflow.
@@ -60,14 +61,13 @@ impl Updater {
     }
 }
 
-fn get(url: &str) -> Result<ureq::Body, String> {
+fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
     ureq::get(url)
         .header("User-Agent", "PlateReverb-updater")
         .config()
         .timeout_global(Some(Duration::from_secs(120)))
         .build()
         .call()
-        .map(|r| r.into_body())
         .map_err(|e| e.to_string())
 }
 
@@ -81,21 +81,20 @@ fn asset_name() -> &'static str {
     }
 }
 
+/// The tag from a `.../releases/tag/<tag>` address.
+fn tag_of(path: &str) -> Option<&str> {
+    path.split_once("/releases/tag/").map(|(_, tag)| tag).filter(|tag| !tag.is_empty())
+}
+
+/// No GitHub API (and so no API rate limit): the "latest release" web page redirects to the
+/// release's tag, and asset addresses follow from the tag.
 fn check() -> Result<Status, String> {
-    let body = get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))?
-        .read_to_string()
-        .map_err(|e| e.to_string())?;
-    let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let tag = json["tag_name"].as_str().ok_or("no release found")?.to_string();
+    let page = get(&format!("https://github.com/{REPO}/releases/latest"))?;
+    let tag = tag_of(page.get_uri().path()).ok_or("no release found")?.to_string();
     if CURRENT.is_some_and(|c| tag.as_str() <= c) {
         return Ok(Status::UpToDate);
     }
-    let url = json["assets"]
-        .as_array()
-        .and_then(|a| a.iter().find(|a| a["name"] == asset_name()))
-        .and_then(|a| a["browser_download_url"].as_str())
-        .ok_or("no download for this system")?
-        .to_string();
+    let url = format!("https://github.com/{REPO}/releases/download/{tag}/{}", asset_name());
     Ok(Status::Available(Release { tag, url }))
 }
 
@@ -109,7 +108,7 @@ fn install(release: &Release) -> Result<Status, String> {
     let suffix = format!("Contents/{folder}/{name}");
 
     let mut zipped = Vec::new();
-    get(&release.url)?.into_reader().read_to_end(&mut zipped).map_err(|e| e.to_string())?;
+    get(&release.url)?.into_body().into_reader().read_to_end(&mut zipped).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(Cursor::new(zipped)).map_err(|e| e.to_string())?;
     let entry = archive
         .file_names()
@@ -133,4 +132,15 @@ fn install(release: &Release) -> Result<Status, String> {
         return Err(io(e));
     }
     Ok(Status::Installed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tag_of;
+
+    #[test]
+    fn reads_tag_from_redirect() {
+        assert_eq!(tag_of("/a/b/releases/tag/2026-12-26_1200"), Some("2026-12-26_1200"));
+        assert_eq!(tag_of("/a/b/releases"), None);
+    }
 }

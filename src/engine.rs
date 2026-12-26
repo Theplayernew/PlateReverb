@@ -120,6 +120,21 @@ impl DeEsser {
     }
 }
 
+/// Tank delay lengths (allpasses and delay lines) at Dattorro's 29761 Hz reference rate.
+const LOOP_SAMPLES: f64 = 21589.0;
+
+/// Approximate RT60 in seconds at `hz`, including the loss from the two damping filters.
+/// `reverb_time` is the low/mid RT60. Used by the editor's decay display.
+pub fn decay_time(reverb_time: f64, damp_hz: f64, hz: f64, sr: f64) -> f64 {
+    let loop_sec = LOOP_SAMPLES / 29761.0;
+    let a = OnePoleLp::coeff(damp_hz, sr);
+    let w = 2.0 * PI * hz.min(0.49 * sr) / sr;
+    let power = (1.0 - a).powi(2) / (1.0 - 2.0 * a * w.cos() + a * a);
+    // dB lost per trip round the tank: feedback gain, then two damping filters
+    let loss = 60.0 * loop_sec / reverb_time - 20.0 * power.log10();
+    60.0 * loop_sec / loss
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
     pub predelay_ms: f64,
