@@ -18,12 +18,26 @@ detect_edition() {
     return 0
   fi
 
+  local tmp_dir
+  tmp_dir=$(mktemp -d)
+  trap 'rm -rf "$tmp_dir"' RETURN
+
   if command -v rustc >/dev/null 2>&1; then
     local y
     for ((y = cur_year; y >= 2015; y--)); do
-      if printf '' | rustc --edition "$y" - --crate-type lib -o /dev/null >/dev/null 2>&1; then
-        printf '%s\n' "$y"
-        return 0
+      if printf 'pub fn _probe() {}\n' | rustc --edition "$y" --crate-type lib -o "$tmp_dir/probe.rlib" - >/dev/null 2>&1; then
+        cat >"$tmp_dir/Cargo.toml" <<EOF
+[package]
+name = "edition_probe"
+version = "0.0.0"
+edition = "$y"
+EOF
+        mkdir -p "$tmp_dir/src"
+        : >"$tmp_dir/src/lib.rs"
+        if cargo metadata --manifest-path "$tmp_dir/Cargo.toml" --format-version 1 --no-deps >/dev/null 2>&1; then
+          printf '%s\n' "$y"
+          return 0
+        fi
       fi
     done
   fi
