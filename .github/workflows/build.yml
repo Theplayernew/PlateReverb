@@ -47,17 +47,22 @@ jobs:
       - name: Match egui to nice-plug-egui
         shell: bash
         run: bash ./scripts/sync-egui.sh
-      - name: Test
-        if: runner.os == 'Linux'
-        run: cargo test --release
-      - name: Bundle
-        if: runner.os != 'macOS'
-        run: cargo xtask bundle plate_reverb --release
-      - name: Bundle (macOS universal)
-        if: runner.os == 'macOS'
+      - name: Compile
+        shell: bash
         run: |
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo xtask bundle-universal plate_reverb --release
+          case "${{ runner.os }}" in
+            Linux)
+              cargo test --release
+              cargo xtask bundle plate_reverb --release
+              ;;
+            macOS)
+              rustup target add x86_64-apple-darwin aarch64-apple-darwin
+              cargo xtask bundle-universal plate_reverb --release
+              ;;
+            *)
+              cargo xtask bundle plate_reverb --release
+              ;;
+          esac
       - name: Upload
         uses: actions/upload-artifact@main
         with:
