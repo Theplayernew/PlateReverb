@@ -83,14 +83,17 @@ fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
         .map_err(|e| e.to_string())
 }
 
-fn asset_name() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "PlateReverb-VST3-Windows.zip"
+/// CPU level builds (`PLATE_LEVEL`, set by the release workflow) update to their own zip.
+fn asset_name() -> String {
+    let os = if cfg!(target_os = "windows") {
+        "Windows"
     } else if cfg!(target_os = "macos") {
-        "PlateReverb-VST3-macOS.zip"
+        "macOS"
     } else {
-        "PlateReverb-VST3-Linux.zip"
-    }
+        "Linux"
+    };
+    let level = option_env!("PLATE_LEVEL").map(|l| format!("-{l}")).unwrap_or_default();
+    format!("PlateReverb-VST3-{os}{level}.zip")
 }
 
 /// The tag from a `.../releases/tag/<tag>` address.

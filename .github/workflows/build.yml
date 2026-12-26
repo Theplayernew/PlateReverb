@@ -20,64 +20,212 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_OUTPUT"
           echo "TAG=$tag" >> "$GITHUB_OUTPUT"
 
-  build:
+  linux:
     needs: version
-    env:
-      PLATE_TAG: ${{ needs.version.outputs.tag }}
+    runs-on: ubuntu-latest
+    container: debian:${{ matrix.suite }}
+    continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - { target: x86_64-unknown-linux-gnu, deb: amd64, gnu: x86_64-linux-gnu, dir: x86_64-linux, suite: bookworm, arch: x86_64, test: true }
+          - { target: i686-unknown-linux-gnu, deb: i386, gnu: i686-linux-gnu, dir: i386-linux, suite: bookworm, arch: i386, test: true }
+          - { target: aarch64-unknown-linux-gnu, deb: arm64, gnu: aarch64-linux-gnu, dir: aarch64-linux, suite: bookworm, arch: aarch64 }
+          - { target: armv7-unknown-linux-gnueabihf, deb: armhf, gnu: arm-linux-gnueabihf, dir: armv7l-linux, suite: bookworm, arch: armv7l }
+          - { target: arm-unknown-linux-gnueabihf, deb: armhf, gnu: arm-linux-gnueabihf, dir: armv6l-linux, suite: bookworm, arch: armv6l, experimental: true }
+          - { target: armv5te-unknown-linux-gnueabi, deb: armel, gnu: arm-linux-gnueabi, dir: armv5tel-linux, suite: bookworm, arch: armv5tel, experimental: true }
+          - { target: powerpc64le-unknown-linux-gnu, deb: ppc64el, gnu: powerpc64le-linux-gnu, dir: ppc64le-linux, suite: bookworm, arch: ppc64le }
+          - { target: s390x-unknown-linux-gnu, deb: s390x, gnu: s390x-linux-gnu, dir: s390x-linux, suite: bookworm, arch: s390x, experimental: true }
+          - { target: riscv64gc-unknown-linux-gnu, deb: riscv64, gnu: riscv64-linux-gnu, dir: riscv64-linux, suite: trixie, arch: riscv64 }
+          - { target: loongarch64-unknown-linux-gnu, deb: loong64, gnu: loongarch64-linux-gnu, dir: loongarch64-linux, suite: sid, arch: loongarch64, experimental: true }
+          - { target: powerpc-unknown-linux-gnu, deb: powerpc, gnu: powerpc-linux-gnu, dir: ppc-linux, suite: sid, arch: ppc, ports: true, experimental: true }
+          - { target: powerpc64-unknown-linux-gnu, deb: ppc64, gnu: powerpc64-linux-gnu, dir: ppc64-linux, suite: sid, arch: ppc64, ports: true, experimental: true }
+          - { target: sparc64-unknown-linux-gnu, deb: sparc64, gnu: sparc64-linux-gnu, dir: sparc64-linux, suite: sid, arch: sparc64, ports: true, experimental: true }
+          - { target: m68k-unknown-linux-gnu, deb: m68k, gnu: m68k-linux-gnu, dir: m68k-linux, suite: sid, arch: m68k, ports: true, tier3: true, experimental: true }
+          - { target: mipsel-unknown-linux-gnu, deb: mipsel, gnu: mipsel-linux-gnu, dir: mipsel-linux, suite: bookworm, arch: mipsel, tier3: true, experimental: true }
+          - { target: mips64el-unknown-linux-gnuabi64, deb: mips64el, gnu: mips64el-linux-gnuabi64, dir: mips64el-linux, suite: bookworm, arch: mips64el, tier3: true, experimental: true }
+          - { target: x86_64-unknown-linux-gnu, deb: amd64, gnu: x86_64-linux-gnu, dir: x86_64-linux, suite: bookworm, arch: x86_64, level: v2, flags: '-C target-cpu=x86-64-v2' }
+          - { target: x86_64-unknown-linux-gnu, deb: amd64, gnu: x86_64-linux-gnu, dir: x86_64-linux, suite: bookworm, arch: x86_64, level: v3, flags: '-C target-cpu=x86-64-v3' }
+          - { target: x86_64-unknown-linux-gnu, deb: amd64, gnu: x86_64-linux-gnu, dir: x86_64-linux, suite: bookworm, arch: x86_64, level: v4, flags: '-C target-cpu=x86-64-v4' }
+          - { target: i586-unknown-linux-gnu, deb: i386, gnu: i686-linux-gnu, dir: i386-linux, suite: bookworm, arch: i386, level: i586, flags: '', experimental: true }
+          - { target: aarch64-unknown-linux-gnu, deb: arm64, gnu: aarch64-linux-gnu, dir: aarch64-linux, suite: bookworm, arch: aarch64, level: armv8.2, flags: '-C target-feature=+v8.2a' }
+          - { target: aarch64-unknown-linux-gnu, deb: arm64, gnu: aarch64-linux-gnu, dir: aarch64-linux, suite: bookworm, arch: aarch64, level: armv8.4, flags: '-C target-feature=+v8.4a' }
+          - { target: aarch64-unknown-linux-gnu, deb: arm64, gnu: aarch64-linux-gnu, dir: aarch64-linux, suite: bookworm, arch: aarch64, level: armv9, flags: '-C target-feature=+v8.5a,+sve2' }
+          - { target: armv7-unknown-linux-gnueabihf, deb: armhf, gnu: arm-linux-gnueabihf, dir: armv7l-linux, suite: bookworm, arch: armv7l, level: neon, flags: '-C target-feature=+neon' }
+          - { target: powerpc64le-unknown-linux-gnu, deb: ppc64el, gnu: powerpc64le-linux-gnu, dir: ppc64le-linux, suite: bookworm, arch: ppc64le, level: power9, flags: '-C target-cpu=pwr9' }
+          - { target: powerpc64le-unknown-linux-gnu, deb: ppc64el, gnu: powerpc64le-linux-gnu, dir: ppc64le-linux, suite: bookworm, arch: ppc64le, level: power10, flags: '-C target-cpu=pwr10' }
+          - { target: s390x-unknown-linux-gnu, deb: s390x, gnu: s390x-linux-gnu, dir: s390x-linux, suite: bookworm, arch: s390x, experimental: true, level: z14, flags: '-C target-cpu=z14' }
+          - { target: s390x-unknown-linux-gnu, deb: s390x, gnu: s390x-linux-gnu, dir: s390x-linux, suite: bookworm, arch: s390x, experimental: true, level: z15, flags: '-C target-cpu=z15' }
+          - { target: s390x-unknown-linux-gnu, deb: s390x, gnu: s390x-linux-gnu, dir: s390x-linux, suite: bookworm, arch: s390x, experimental: true, level: z16, flags: '-C target-cpu=z16' }
+          - { target: riscv64gc-unknown-linux-gnu, deb: riscv64, gnu: riscv64-linux-gnu, dir: riscv64-linux, suite: trixie, arch: riscv64, level: rvv, flags: '-C target-feature=+v' }
+          - { target: loongarch64-unknown-linux-gnu, deb: loong64, gnu: loongarch64-linux-gnu, dir: loongarch64-linux, suite: sid, arch: loongarch64, experimental: true, level: lasx, flags: '-C target-feature=+lasx' }
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Linux deps
+        run: |
+          dpkg --add-architecture ${{ matrix.deb }}
+          tools=crossbuild-essential-${{ matrix.deb }}
+          if [ "${{ matrix.ports }}" = true ]; then
+            apt-get update -o APT::Architectures=amd64
+            apt-get install -y -o APT::Architectures=amd64 debian-ports-archive-keyring
+            sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/debian.sources
+            for s in sid unreleased; do
+              echo "deb [arch=${{ matrix.deb }} signed-by=/usr/share/keyrings/debian-ports-archive-keyring.gpg] http://deb.debian.org/debian-ports $s main"
+            done > /etc/apt/sources.list.d/ports.list
+            tools="gcc-${{ matrix.gnu }} libc6-dev:${{ matrix.deb }}"
+          fi
+          apt-get update
+          pkgs=()
+          for p in libasound2 libgl libx11 libx11-xcb libxcb1 libxcb-icccm4 libxcb-dri2-0 libxcb-shape0 libxcb-xfixes0 libxcursor libxkbcommon-x11; do
+            pkgs+=("$p-dev:${{ matrix.deb }}")
+          done
+          apt-get install -y curl ca-certificates git perl tzdata pkg-config build-essential $tools "${pkgs[@]}"
       - uses: actions/checkout@main
       - name: Rust toolchain
-        run: rustup update stable --no-self-update
-      - name: Linux deps
-        if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libgl-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-icccm4-dev \
-            libxcb-dri2-0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcursor-dev libxkbcommon-x11-dev
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if [ "${{ matrix.tier3 }}" = true ]; then
+            "$HOME/.cargo/bin/rustup" toolchain install nightly --profile minimal -c rust-src
+            "$HOME/.cargo/bin/rustup" default nightly
+          else
+            "$HOME/.cargo/bin/rustup" target add ${{ matrix.target }}
+          fi
       - name: Stamp Cargo version and edition
-        shell: bash
         env:
           TZ: Asia/Beirut
         run: bash ./scripts/sync-cargo.sh
       - name: Match egui to nice-plug-egui
-        shell: bash
         run: bash ./scripts/sync-egui.sh
-      - name: Compile
-        shell: bash
+      - name: CPU level
+        if: matrix.level
         run: |
-          case "${{ runner.os }}" in
-            Linux)
-              cargo test --release
-              cargo xtask bundle plate_reverb --release
-              ;;
-            macOS)
-              rustup target add x86_64-apple-darwin aarch64-apple-darwin
-              cargo xtask bundle-universal plate_reverb --release
-              ;;
-            *)
-              cargo xtask bundle plate_reverb --release
-              ;;
-          esac
+          echo "RUSTFLAGS=${{ matrix.flags }}" >> "$GITHUB_ENV"
+          echo "PLATE_LEVEL=${{ matrix.arch }}-${{ matrix.level }}" >> "$GITHUB_ENV"
+      - name: Compile
+        run: |
+          t=${{ matrix.target }}
+          u=${t^^}
+          export CARGO_TARGET_${u//-/_}_LINKER=${{ matrix.gnu }}-gcc
+          export CC_${t//-/_}=${{ matrix.gnu }}-gcc
+          export PKG_CONFIG_ALLOW_CROSS=1
+          export PKG_CONFIG_LIBDIR=/usr/lib/${{ matrix.gnu }}/pkgconfig:/usr/share/pkgconfig
+          if [ "${{ matrix.test }}" = true ]; then cargo test --release --target $t; fi
+          extra=()
+          if [ "${{ matrix.tier3 }}" = true ]; then extra=(-Zbuild-std=std,panic_unwind); fi
+          cargo build --release --lib -p plate_reverb --target $t "${extra[@]}"
+          out="bundle/Plate Reverb.vst3/Contents/${{ matrix.dir }}"
+          mkdir -p "$out"
+          cp target/$t/release/libplate_reverb.so "$out/Plate Reverb.so"
       - name: Upload
         uses: actions/upload-artifact@main
         with:
-          name: PlateReverb-VST3-${{ runner.os }}
+          name: ${{ matrix.level && format('PlateReverb-VST3-Linux-{0}-{1}', matrix.arch, matrix.level) || format('part-Linux-{0}', matrix.dir) }}
+          path: bundle
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    continue-on-error: ${{ matrix.experimental == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, dir: x86_64-win, arch: x86_64 }
+          - { target: i686-pc-windows-msvc, dir: x86-win, arch: x86 }
+          - { target: aarch64-pc-windows-msvc, dir: arm64-win, arch: arm64 }
+          - { target: arm64ec-pc-windows-msvc, dir: arm64ec-win, arch: arm64ec, experimental: true }
+          - { target: x86_64-pc-windows-msvc, dir: x86_64-win, arch: x86_64, level: v2, flags: '-C target-cpu=x86-64-v2' }
+          - { target: x86_64-pc-windows-msvc, dir: x86_64-win, arch: x86_64, level: v3, flags: '-C target-cpu=x86-64-v3' }
+          - { target: x86_64-pc-windows-msvc, dir: x86_64-win, arch: x86_64, level: v4, flags: '-C target-cpu=x86-64-v4' }
+          - { target: aarch64-pc-windows-msvc, dir: arm64-win, arch: arm64, level: armv8.2, flags: '-C target-feature=+v8.2a' }
+          - { target: aarch64-pc-windows-msvc, dir: arm64-win, arch: arm64, level: armv8.4, flags: '-C target-feature=+v8.4a' }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@main
+      - name: Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup target add ${{ matrix.target }}
+      - name: Stamp Cargo version and edition
+        env:
+          TZ: Asia/Beirut
+        run: bash ./scripts/sync-cargo.sh
+      - name: Match egui to nice-plug-egui
+        run: bash ./scripts/sync-egui.sh
+      - name: CPU level
+        if: matrix.level
+        run: |
+          echo "RUSTFLAGS=${{ matrix.flags }}" >> "$GITHUB_ENV"
+          echo "PLATE_LEVEL=${{ matrix.arch }}-${{ matrix.level }}" >> "$GITHUB_ENV"
+      - name: Compile
+        run: |
+          cargo build --release --lib -p plate_reverb --target ${{ matrix.target }}
+          out="bundle/Plate Reverb.vst3/Contents/${{ matrix.dir }}"
+          mkdir -p "$out"
+          cp target/${{ matrix.target }}/release/plate_reverb.dll "$out/Plate Reverb.vst3"
+      - name: Upload
+        uses: actions/upload-artifact@main
+        with:
+          name: ${{ matrix.level && format('PlateReverb-VST3-Windows-{0}-{1}', matrix.arch, matrix.level) || format('part-Windows-{0}', matrix.dir) }}
+          path: bundle
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@main
+      - name: Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: Stamp Cargo version and edition
+        env:
+          TZ: Asia/Beirut
+        run: bash ./scripts/sync-cargo.sh
+      - name: Match egui to nice-plug-egui
+        run: bash ./scripts/sync-egui.sh
+      - name: Compile
+        run: cargo xtask bundle-universal plate_reverb --release
+      - name: Upload
+        uses: actions/upload-artifact@main
+        with:
+          name: part-macOS
           path: target/bundled/*.vst3
 
   release:
-    needs: [version, build]
+    needs: [version, linux, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download artifacts
+      - name: Download Linux
         uses: actions/download-artifact@main
         with:
+          pattern: part-Linux-*
+          merge-multiple: true
+          path: artifacts/PlateReverb-VST3-Linux
+      - name: Download Windows
+        uses: actions/download-artifact@main
+        with:
+          pattern: part-Windows-*
+          merge-multiple: true
+          path: artifacts/PlateReverb-VST3-Windows
+      - name: Download macOS
+        uses: actions/download-artifact@main
+        with:
+          pattern: part-macOS
+          merge-multiple: true
+          path: artifacts/PlateReverb-VST3-macOS/Plate Reverb.vst3
+      - name: Download x86_64 levels
+        uses: actions/download-artifact@main
+        with:
+          pattern: PlateReverb-VST3-*
           path: artifacts
       - name: Package
         run: |

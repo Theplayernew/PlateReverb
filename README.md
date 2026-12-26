@@ -12,6 +12,8 @@ Download the zip for your system from [Releases](https://github.com/Theplayernew
 
 The macOS build is unsigned. If it won't load, run `xattr -cr` on it.
 
+Each plain zip holds every architecture built for its system. CPU-level zips (such as `x86_64-v3` or `aarch64-armv9`) are separate; use one only if your CPU supports it. Less common architectures are experimental and may be missing from a release.
+
 ## Controls
 
 - Window: drag the bottom-right corner (or the window edge) to resize. The interface scales with it.
