@@ -6,9 +6,14 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.TAG }}
+      version: ${{ steps.tag.outputs.VERSION }}
     steps:
       - id: tag
-        run: echo "TAG=$(date -u +%Y-%m-%d_%H%M)" >> "$GITHUB_OUTPUT"
+        run: |
+          # one timestamp for both, so the release tag and the Cargo version always match
+          now=$(date -u +%s)
+          echo "TAG=$(date -u -d @$now +%Y-%m-%d_%H%M)" >> "$GITHUB_OUTPUT"
+          echo "VERSION=$(date -u -d @$now +%Y.%-m.%-d+%H%M)" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -29,6 +34,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libgl-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-icccm4-dev \
             libxcb-dri2-0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcursor-dev libxkbcommon-x11-dev
+      - name: Stamp Cargo version
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: perl -pi -e 's/^version = .*/version = "$ENV{VERSION}"/' Cargo.toml
       - name: Match egui to nice-plug-egui
         shell: bash
         run: ./scripts/sync-egui.sh

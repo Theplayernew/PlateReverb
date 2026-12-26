@@ -145,6 +145,8 @@ pub struct Params {
     /// Input lowpass.
     pub bandwidth_hz: f64,
     pub diffusion: f64,
+    /// Echo build-up inside the tank, 0..1. 1 is the classic plate.
+    pub density: f64,
     /// Amount of sibilance/transient taming on the reverb input, 0..1.
     pub deess: f64,
     pub mod_depth: f64,
@@ -164,6 +166,7 @@ impl Default for Params {
             damp_hz: 5000.0,
             bandwidth_hz: 10000.0,
             diffusion: 1.0,
+            density: 1.0,
             mod_depth: 0.35,
             deess: 0.7,
             low_cut_hz: 80.0,
@@ -391,6 +394,7 @@ impl PlateReverb {
         sm(&mut c.damp_hz, t.damp_hz);
         sm(&mut c.bandwidth_hz, t.bandwidth_hz);
         sm(&mut c.diffusion, t.diffusion);
+        sm(&mut c.density, t.density);
         sm(&mut c.mod_depth, t.mod_depth);
         sm(&mut c.low_cut_hz, t.low_cut_hz);
         sm(&mut c.high_cut_hz, t.high_cut_hz);
@@ -413,8 +417,8 @@ impl PlateReverb {
         let bw_a = OnePoleLp::coeff(cur.bandwidth_hz, sr);
         let g1 = 0.75 * cur.diffusion;
         let g2 = 0.625 * cur.diffusion;
-        let gd1 = 0.70 * cur.diffusion;
-        let gd2 = (fb + 0.15).clamp(0.25, 0.5) * cur.diffusion;
+        let gd1 = 0.70 * cur.diffusion * cur.density;
+        let gd2 = (fb + 0.15).clamp(0.25, 0.5) * cur.diffusion * cur.density;
 
         // input: two decorrelated diffuser chains keep some of the source's stereo image
         let pd = (cur.predelay_ms * 0.001 * sr).max(2.0);

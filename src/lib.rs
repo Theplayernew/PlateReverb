@@ -8,7 +8,7 @@ pub mod update;
 use atomic_float::AtomicF32;
 use nice_plug::prelude::*;
 use nice_plug_egui::EguiEditorState;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use eq::{BandParams, DEFAULT_FREQS, DEFAULT_QS, GAIN_RANGE_DB, NUM_BANDS};
@@ -91,9 +91,12 @@ pub struct PlateParams {
     #[persist = "preset"]
     pub preset_name: Arc<RwLock<String>>,
 
-    /// Host bypass (Cubase's bypass button) and the editor's power button.
+    /// Host bypass (Cubase's bypass button).
     #[id = "bypass"]
     pub bypass: BoolParam,
+    /// The editor's power button. Separate from `bypass`, which the host owns.
+    #[id = "power"]
+    pub power: BoolParam,
     #[id = "predelay"]
     pub predelay: FloatParam,
     #[id = "time"]
@@ -104,6 +107,8 @@ pub struct PlateParams {
     pub bandwidth: FloatParam,
     #[id = "diffusion"]
     pub diffusion: FloatParam,
+    #[id = "density"]
+    pub density: FloatParam,
     #[id = "deess"]
     pub deess: FloatParam,
     #[id = "mod"]
@@ -117,14 +122,22 @@ pub struct PlateParams {
     #[id = "mix"]
     pub mix: FloatParam,
 
-    #[id = "eq_on"]
-    pub eq_on: BoolParam,
+    /// Saved with the project. Not a host parameter, so the checkbox never waits on the host.
+    #[persist = "eq_on"]
+    pub eq_on: Arc<AtomicBool>,
     #[nested(array, group = "Reverb EQ")]
     pub eq_bands: [BandParamSet; NUM_BANDS],
 }
 
+impl PlateParams {
+    pub fn enabled(&self) -> bool {
+        self.power.value() && !self.bypass.value()
+    }
+}
+
 fn pct(name: &str, default: f32) -> FloatParam {
     FloatParam::new(name, default, FloatRange::Linear { min: 0.0, max: 1.0 })
+        .with_unit(" %")
         .with_value_to_string(formatters::v2s_f32_percentage(0))
         .with_string_to_value(formatters::s2v_f32_percentage())
 }
@@ -141,6 +154,7 @@ impl Default for PlateParams {
             editor_state: EguiEditorState::from_size(editor::size(), 1.0),
             preset_name: Arc::new(RwLock::new("Init".to_string())),
             bypass: BoolParam::new("Bypass", false).make_bypass(),
+            power: BoolParam::new("Power", true),
             predelay: FloatParam::new(
                 "Pre-Delay",
                 10.0,
@@ -158,13 +172,14 @@ impl Default for PlateParams {
             damping: hz("Damping", 5000.0, 500.0, 20000.0, 0.3),
             bandwidth: hz("Bandwidth", 10000.0, 500.0, 20000.0, 0.3),
             diffusion: pct("Diffusion", 1.0),
+            density: pct("Density", 1.0),
             modulation: pct("Modulation", 0.35),
             deess: pct("De-Ess", 0.7),
             lowcut: hz("Low Cut", 80.0, 20.0, 1000.0, 0.4),
             highcut: hz("High Cut", 10000.0, 1000.0, 20000.0, 0.4),
             width: pct("Width", 1.0),
             mix: pct("Mix", 0.3),
-            eq_on: BoolParam::new("Reverb EQ", true),
+            eq_on: Arc::new(AtomicBool::new(true)),
             eq_bands: std::array::from_fn(BandParamSet::new),
         }
     }
@@ -197,13 +212,14 @@ impl PlateReverb {
             damp_hz: p.damping.value() as f64,
             bandwidth_hz: p.bandwidth.value() as f64,
             diffusion: p.diffusion.value() as f64,
+            density: p.density.value() as f64,
             deess: p.deess.value() as f64,
             mod_depth: p.modulation.value() as f64,
             low_cut_hz: p.lowcut.value() as f64,
             high_cut_hz: p.highcut.value() as f64,
             width: p.width.value() as f64,
             mix: p.mix.value() as f64,
-            eq_on: p.eq_on.value(),
+            eq_on: p.eq_on.load(Ordering::Relaxed),
             eq: std::array::from_fn(|i| p.eq_bands[i].band()),
         }
     }
@@ -249,7 +265,7 @@ impl Plugin for PlateReverb {
     ) -> bool {
         let sr = config.sample_rate as f64;
         self.engine.prepare(sr);
-        self.active = if self.params.bypass.value() { 0.0 } else { 1.0 };
+        self.active = if self.params.enabled() { 1.0 } else { 0.0 };
         self.engine.set_params(&self.engine_params());
         self.shared.sample_rate.store(config.sample_rate, Ordering::Relaxed);
         let cap = config.max_buffer_size as usize;
@@ -275,7 +291,7 @@ impl Plugin for PlateReverb {
         self.in_scratch.clear();
         self.wet_scratch.clear();
 
-        let on = !self.params.bypass.value();
+        let on = self.params.enabled();
         let step = 1.0 / (0.01 * self.engine.sample_rate());
         if !on && self.active == 0.0 {
             // fully off: drop the tail so it cannot come back on re-enable

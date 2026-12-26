@@ -1,7 +1,7 @@
 [package]
 name = "plate_reverb"
-version = "2.2.0"
-edition = "2021"
+version = "2026.12.26+1940"
+edition = "2024"
 license = "ISC"
 description = "Dattorro plate reverb with a 5-band graphical reverb EQ and spectrum view"
 
@@ -13,8 +13,8 @@ crate-type = ["cdylib", "lib"]
 
 [dependencies]
 nice-plug = "*"
-nice-plug-egui = "*"
-egui = { version = "*", default-features = false }
+nice-plug-egui = { version = "*", features = ["keyboard_focus_workaround"] }
+egui = { version = "*", default-features = false, features = ["default_fonts"] }
 atomic_float = "*"
 realfft = "*"
 ureq = "*"

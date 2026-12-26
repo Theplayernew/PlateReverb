@@ -4,6 +4,7 @@ use crate::PlateParams;
 use nice_plug::prelude::*;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 pub type Values = BTreeMap<String, f32>;
 
@@ -26,6 +27,7 @@ fn floats(params: &PlateParams) -> Vec<(String, &FloatParam)> {
         ("damping", &params.damping),
         ("bandwidth", &params.bandwidth),
         ("diffusion", &params.diffusion),
+        ("density", &params.density),
         ("deess", &params.deess),
         ("mod", &params.modulation),
         ("lowcut", &params.lowcut),
@@ -47,7 +49,7 @@ fn floats(params: &PlateParams) -> Vec<(String, &FloatParam)> {
 
 pub fn capture(params: &PlateParams) -> Values {
     let mut values: Values = floats(params).into_iter().map(|(id, p)| (id, p.value())).collect();
-    values.insert(EQ_ON.to_string(), if params.eq_on.value() { 1.0 } else { 0.0 });
+    values.insert(EQ_ON.to_string(), if params.eq_on.load(Ordering::Relaxed) { 1.0 } else { 0.0 });
     values
 }
 
@@ -58,9 +60,7 @@ pub fn apply(values: &Values, params: &PlateParams, setter: &ParamSetter) {
         setter.set_parameter_normalized(p, v);
         setter.end_set_parameter(p);
     }
-    setter.begin_set_parameter(&params.eq_on);
-    setter.set_parameter(&params.eq_on, values.get(EQ_ON).map_or(true, |v| *v >= 0.5));
-    setter.end_set_parameter(&params.eq_on);
+    params.eq_on.store(values.get(EQ_ON).map_or(true, |v| *v >= 0.5), Ordering::Relaxed);
 }
 
 fn dir() -> Option<PathBuf> {
