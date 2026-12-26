@@ -1,9 +1,8 @@
 [package]
 name = "plate_reverb"
-version = "2.0.0"
+version = "2.2.0"
 edition = "2021"
-rust-version = "1.80"
-license = "GPL-3.0-only"
+license = "ISC"
 description = "Dattorro plate reverb with a 5-band graphical reverb EQ and spectrum view"
 
 [workspace]
@@ -13,13 +12,20 @@ members = ["xtask"]
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
-nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
-atomic_float = "0.1"
-realfft = "3.3"
+nice-plug = "*"
+nice-plug-egui = "*"
+egui = { version = "*", default-features = false }
+atomic_float = "*"
+realfft = "*"
+ureq = "*"
+serde_json = "*"
+zip = { version = "*", default-features = false, features = ["deflate"] }
+process_path = "*"
+open = "*"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 strip = "symbols"
 
 [profile.profiling]

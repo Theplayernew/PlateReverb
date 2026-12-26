@@ -138,3 +138,22 @@ fn spectrum_finds_sine() {
     assert!((f - 3000.0).abs() < 20.0);
     assert!((db + 6.0).abs() < 1.5);
 }
+
+#[test]
+fn deess_tames_sibilance_only() {
+    let energy = |hz: f64, deess: f64| {
+        let mut r = PlateReverb::new();
+        r.set_params(&Params { mix: 1.0, deess, ..Params::default() });
+        r.prepare(48000.0);
+        (0..48000)
+            .map(|i| {
+                let x = (2.0 * std::f64::consts::PI * hz * i as f64 / 48000.0).sin();
+                r.process(x, x).0.powi(2)
+            })
+            .sum::<f64>()
+    };
+    let high = 10.0 * (energy(8000.0, 1.0) / energy(8000.0, 0.0)).log10();
+    let low = 10.0 * (energy(500.0, 1.0) / energy(500.0, 0.0)).log10();
+    println!("de-ess change: 8 kHz {high:.1} dB, 500 Hz {low:.1} dB");
+    assert!(high < -4.0 && low.abs() < 0.5);
+}
