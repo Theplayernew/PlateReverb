@@ -1,7 +1,7 @@
 [package]
 name = "plate_reverb"
-version = "2026.12.26+1940"
-edition = "2024"
+version = "YYYY.M.D+HHMM"
+edition = "YYYY"
 license = "ISC"
 description = "Dattorro plate reverb with a 5-band graphical reverb EQ and spectrum view"
 
