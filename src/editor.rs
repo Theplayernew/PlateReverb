@@ -278,13 +278,7 @@ fn grey_out(ui: &egui::Ui) {
 fn power_button(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams) {
     let on = params.enabled();
     let area = Rect::from_center_size(r.center(), vec2(32.0, 32.0));
-    let tip = if params.bypass.value() {
-        "Bypassed by the host"
-    } else if on {
-        "Turn off"
-    } else {
-        "Turn on"
-    };
+    let tip = if on { "Turn off" } else { "Turn on" };
     let resp = ui.interact(area, egui::Id::unique("power"), Sense::click()).on_hover_text(tip);
     if resp.clicked() {
         setter.begin_set_parameter(&params.power);

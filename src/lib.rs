@@ -131,7 +131,7 @@ pub struct PlateParams {
 
 impl PlateParams {
     pub fn enabled(&self) -> bool {
-        self.power.value() && !self.bypass.value()
+        self.power.value()
     }
 }
 
