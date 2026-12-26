@@ -75,7 +75,7 @@ pub fn create(params: Arc<PlateParams>, shared: Arc<Shared>) -> Option<PlateEdit
         input: Analyzer::new(),
         selected: 1,
         last_frame: Instant::now(),
-        updater: Updater::default(),
+        updater: Updater::shared(),
         levels: [0.0; 2],
         naming: None,
         preset_error: None,

@@ -187,6 +187,7 @@ impl Default for PlateParams {
 
 impl Default for PlateReverb {
     fn default() -> Self {
+        crate::update::Updater::shared().check_on_startup();
         Self {
             params: Arc::new(PlateParams::default()),
             engine: engine::PlateReverb::new(),

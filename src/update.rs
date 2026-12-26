@@ -1,7 +1,7 @@
 //! Self-updater. Network access happens only on a button press, on a background thread.
 //! Release tags are UTC timestamps (`YYYY-MM-DD_HHMM`), so newer tags sort higher.
 use std::io::{Cursor, Read};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::Duration;
 use ureq::ResponseExt;
 
@@ -31,6 +31,18 @@ pub enum Status {
 pub struct Updater(Arc<Mutex<Status>>);
 
 impl Updater {
+    pub fn shared() -> Updater {
+        static SHARED: OnceLock<Updater> = OnceLock::new();
+        SHARED.get_or_init(Updater::default).clone()
+    }
+
+    pub fn check_on_startup(&self) {
+        static STARTED: Once = Once::new();
+        STARTED.call_once(|| {
+            self.check();
+        });
+    }
+
     pub fn status(&self) -> Status {
         self.0.lock().map(|s| s.clone()).unwrap_or_default()
     }
