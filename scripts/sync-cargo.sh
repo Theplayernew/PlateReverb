@@ -3,14 +3,23 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [ -n "${TZ:-}" ]; then
-  now=$(date -u +%s)
-  version=$(TZ="$TZ" date -d "@$now" +%Y.%-m.%-d+%H%M)
-  cur_year=$(TZ="$TZ" date -d "@$now" +%Y)
-else
-  version=$(date +%Y.%-m.%-d+%H%M)
-  cur_year=$(date +%Y)
-fi
+format_time() {
+  local fmt="$1"
+  if [ -n "${TZ:-}" ]; then
+    local now
+    now=$(date -u +%s)
+    if date -u -d "@$now" +"$fmt" >/dev/null 2>&1; then
+      TZ="$TZ" date -d "@$now" +"$fmt"
+    else
+      TZ="$TZ" date -r "$now" +"$fmt"
+    fi
+  else
+    date +"$fmt"
+  fi
+}
+
+version=$(format_time '%Y.%-m.%-d+%H%M')
+cur_year=$(format_time '%Y')
 
 detect_edition() {
   if [ -n "${CARGO_EDITION:-}" ]; then
