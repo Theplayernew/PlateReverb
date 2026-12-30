@@ -15,12 +15,12 @@ The macOS build is unsigned. If it won't load, run `xattr -cr` on it.
 ## Controls
 
 - Window: drag the bottom-right corner (or the window edge) to resize. The interface scales with it.
-- Decay graph: drag the start for pre-delay, the tail for reverb time, the dashed line for damping. Double-click to reset.
-- Density: slider for how quickly echoes build up inside the plate. 100% is the classic sound.
+- Decay graph: drag dot 1 for pre-delay, dot 2 for reverb time, dot 3 for damping. Double-click to reset.
+- Density: how many echoes the plate produces. Low values give separate repeats, 100% is the classic sound.
 - Knobs: drag or scroll. Hold Shift for fine steps, double-click to reset.
 - EQ: drag a dot to move it, scroll over it to change Q, double-click to reset its gain.
 - Presets: pick one from the list or step with `<` `>`. **Save** stores your own in `~/.config/PlateReverb/Presets` (Windows: `%APPDATA%`, macOS: `~/Library/Application Support`).
-- The power button (top left) bypasses the plugin.
+- The power button (top left) bypasses the plugin. Your DAW's own bypass works too.
 
 ## Build
 

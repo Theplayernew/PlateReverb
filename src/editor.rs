@@ -2,7 +2,7 @@
 use crate::engine;
 use crate::eq::{self, BandParams, BAND_KINDS, FREQ_MAX, FREQ_MIN, GAIN_RANGE_DB, NUM_BANDS};
 use crate::preset;
-use crate::spectrum::{Analyzer, FLOOR_DB};
+use crate::spectrum::Analyzer;
 use crate::update::{Status, Updater};
 use crate::{PlateParams, Shared};
 use nice_plug::context::gui::GuiContext;
@@ -19,15 +19,22 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
-const BG: Color32 = Color32::from_rgb(0x14, 0x15, 0x19);
-const PANEL: Color32 = Color32::from_rgb(0x20, 0x23, 0x28);
-const PANEL_EDGE: Color32 = Color32::from_rgb(0x30, 0x34, 0x3b);
-const VIZ_BG: Color32 = Color32::from_rgb(0x11, 0x13, 0x16);
-const ACCENT: Color32 = Color32::from_rgb(0xe0, 0xa4, 0x58); // warm copper
-const TEXT: Color32 = Color32::from_rgb(0xec, 0xea, 0xe4);
-const MUTED: Color32 = Color32::from_rgb(0x8d, 0x8a, 0x82);
-const GRID: Color32 = Color32::from_rgb(0x23, 0x27, 0x2d);
+// A hardware faceplate: pale enamel panel, black knobs, dark display windows.
+const BG: Color32 = Color32::from_rgb(0xbc, 0xbf, 0xb4); // faceplate
+const PANEL: Color32 = Color32::from_rgb(0xd3, 0xd5, 0xcb); // buttons and fields
+const RULE: Color32 = Color32::from_rgb(0x85, 0x89, 0x7e);
+const INK: Color32 = Color32::from_rgb(0x1d, 0x1f, 0x1c);
+const INK_SOFT: Color32 = Color32::from_rgb(0x46, 0x49, 0x42);
+const LAMP: Color32 = Color32::from_rgb(0xa8, 0x3a, 0x26);
+const VIZ_BG: Color32 = Color32::from_rgb(0x17, 0x1a, 0x19);
+const TRACE: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xe0);
+const SIGNAL: Color32 = Color32::from_rgb(0x72, 0xb3, 0x9c);
+const VIZ_MUTED: Color32 = Color32::from_rgb(0x8a, 0x92, 0x8c);
+const GRID: Color32 = Color32::from_rgb(0x29, 0x2e, 0x2c);
+const AXIS: Color32 = Color32::from_rgb(0x44, 0x4b, 0x48);
 const SPEC_DB_MIN: f32 = -90.0;
+/// Bottom of the decay graph's level axis.
+const DECAY_DB_MIN: f32 = -60.0;
 const HIGH_HZ: f64 = 8000.0;
 
 /// Design size of the layout. The whole canvas is scaled to fit the window.
@@ -67,10 +74,9 @@ struct UiState {
     drag: Option<(Grab, f32, usize)>,
 }
 
-pub type PlateEditor = EguiEditor<App>;
-
-pub fn create(params: Arc<PlateParams>, shared: Arc<Shared>) -> Option<PlateEditor> {
-    let st = UiState {
+impl UiState {
+    fn new() -> Self {
+        UiState {
         wet: Analyzer::new(),
         input: Analyzer::new(),
         selected: 1,
@@ -80,7 +86,14 @@ pub fn create(params: Arc<PlateParams>, shared: Arc<Shared>) -> Option<PlateEdit
         naming: None,
         preset_error: None,
         drag: None,
-    };
+        }
+    }
+}
+
+pub type PlateEditor = EguiEditor<App>;
+
+pub fn create(params: Arc<PlateParams>, shared: Arc<Shared>) -> Option<PlateEditor> {
+    let st = UiState::new();
     create_egui_editor(
         params.editor_state.clone(),
         RepaintNotifier::new(),
@@ -99,12 +112,7 @@ impl NiceEguiApp for App {
         gui: GuiContext,
         _frame: &mut Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
-        let mut v = egui::Visuals::dark();
-        v.panel_fill = BG;
-        v.override_text_color = Some(TEXT);
-        v.widgets.inactive.bg_fill = PANEL;
-        v.selection.bg_fill = ACCENT.gamma_multiply(0.5);
-        ctx.set_visuals(v);
+        setup_visuals(&ctx);
         self.gui = Some(gui);
         Ok(())
     }
@@ -114,6 +122,12 @@ impl NiceEguiApp for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut Frame) {
+        self.draw(ui);
+    }
+}
+
+impl App {
+    fn draw(&mut self, ui: &mut egui::Ui) {
         let Some(gui) = self.gui.clone() else { return };
         let setter = &gui.param_setter();
         let App { params, shared, st, .. } = self;
@@ -157,12 +171,11 @@ impl NiceEguiApp for App {
                     take_top(&mut left, 6.0);
                     let strip = take_top(&mut left, strip_h);
                     let panel_h = (right.height() - 16.0) / 3.0;
-                    let extra = 26.0;
-                    let row0 = take_top(&mut right, panel_h - extra * 0.5);
+                    let row0 = take_top(&mut right, panel_h);
                     take_top(&mut right, 8.0);
-                    let row1 = take_top(&mut right, panel_h + extra);
+                    let row1 = take_top(&mut right, panel_h);
                     take_top(&mut right, 8.0);
-                    let row2 = take_top(&mut right, panel_h - extra * 0.5);
+                    let row2 = take_top(&mut right, panel_h);
 
                     let mut header = header;
                     let power = Rect::from_min_size(header.min, vec2(44.0, header.height()));
@@ -174,8 +187,10 @@ impl NiceEguiApp for App {
                     }
                     let ui_top = ui;
                     let ui = &mut body;
-                    let presets = Rect::from_min_max(pos2(header.left() + 190.0, header.top()), pos2(header.right() - 200.0, header.bottom()));
+                    let presets = Rect::from_min_max(pos2(header.left() + 190.0, header.top()), pos2(header.right() - 380.0, header.bottom()));
+                    let meter = Rect::from_min_size(pos2(header.right() - 420.0, header.center().y - 8.0), vec2(150.0, 16.0));
                     decay_graph(ui, setter, viz, &*params, st, sr);
+                    paint_meter(ui.painter(), meter, st.levels);
                     preset_bar(ui, setter, presets, params, st);
                     eq_graph(ui, setter, graph, &*params, st, sr);
                     band_strip(ui, setter, strip, &*params, st.selected);
@@ -184,38 +199,32 @@ impl NiceEguiApp for App {
                         ui,
                         setter,
                         row0,
-                        "SPACE",
-                        &[
-                            (&params.predelay, "PRE-DELAY"),
-                            (&params.time, "REVERB TIME"),
-                            (&params.mix, "MIX"),
-                        ],
+                        "Space",
+                        &[(&params.predelay, "Pre-delay"), (&params.time, "Time"), (&params.mix, "Mix")],
                     );
-                    panel_frame(ui, row1);
-                    let (knobs_r, slider_r) = row1.split_top_bottom_at_y(row1.bottom() - 30.0);
                     knob_panel(
                         ui,
                         setter,
-                        knobs_r,
-                        "CHARACTER",
+                        row1,
+                        "Character",
                         &[
-                            (&params.diffusion, "DIFFUSION"),
-                            (&params.modulation, "MOTION"),
-                            (&params.width, "WIDTH"),
+                            (&params.diffusion, "Diffusion"),
+                            (&params.density, "Density"),
+                            (&params.modulation, "Motion"),
+                            (&params.width, "Width"),
                         ],
                     );
-                    slider(ui, setter, &params.density, slider_r.shrink2(vec2(14.0, 4.0)), "DENSITY");
                     knob_panel(
                         ui,
                         setter,
                         row2,
-                        "TONE",
+                        "Tone",
                         &[
-                            (&params.damping, "DAMPING"),
-                            (&params.bandwidth, "BANDWIDTH"),
-                            (&params.deess, "DE-ESS"),
-                            (&params.lowcut, "LOW CUT"),
-                            (&params.highcut, "HIGH CUT"),
+                            (&params.damping, "Damping"),
+                            (&params.bandwidth, "Bandwidth"),
+                            (&params.deess, "De-ess"),
+                            (&params.lowcut, "Low cut"),
+                            (&params.highcut, "High cut"),
                         ],
                     );
 
@@ -224,11 +233,31 @@ impl NiceEguiApp for App {
                         grey_out(ui);
                     }
                     let mut top = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
-                    power_button(&mut top, setter, power, params);
+                    power_button(&mut top, power, params);
                     update_button(&mut top, header, &st.updater);
         }
         resize_corner(ui, screen);
     }
+}
+
+fn setup_visuals(ctx: &egui::Context) {
+    let mut v = egui::Visuals::light();
+    v.panel_fill = BG;
+    v.window_fill = PANEL;
+    v.override_text_color = Some(INK);
+    v.extreme_bg_color = Color32::from_rgb(0xe4, 0xe6, 0xde);
+    v.selection.bg_fill = SIGNAL.gamma_multiply(0.6);
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.corner_radius = 2.0.into();
+        w.bg_fill = PANEL;
+        w.weak_bg_fill = PANEL;
+        w.bg_stroke = Stroke::new(1.0, RULE);
+    }
+    v.widgets.hovered.weak_bg_fill = v.extreme_bg_color;
+    v.widgets.hovered.bg_fill = v.extreme_bg_color;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, RULE);
+    ctx.set_theme(egui::Theme::Light);
+    ctx.set_visuals_of(egui::Theme::Light, v);
 }
 
 /// Drag handle in the bottom-right corner. The resize goes through the host.
@@ -275,31 +304,29 @@ fn grey_out(ui: &egui::Ui) {
     });
 }
 
-fn power_button(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams) {
+fn power_button(ui: &mut egui::Ui, r: Rect, params: &PlateParams) {
     let on = params.enabled();
+    let bypassed = params.bypass.value();
     let area = Rect::from_center_size(r.center(), vec2(32.0, 32.0));
-    let tip = if params.bypass.value() {
-        "Bypassed by the host"
+    let tip = if bypassed {
+        "Bypassed by your DAW. Turn the bypass off there."
     } else if on {
         "Turn off"
     } else {
         "Turn on"
     };
     let resp = ui.interact(area, egui::Id::unique("power"), Sense::click()).on_hover_text(tip);
-    if resp.clicked() {
-        setter.begin_set_parameter(&params.power);
-        setter.set_parameter(&params.power, !params.power.value());
-        setter.end_set_parameter(&params.power);
+    if resp.clicked() && !bypassed {
+        params.power_on.store(!on, Ordering::Relaxed);
     }
-    let col = if on { ACCENT } else { MUTED };
     let c = area.center();
     let p = ui.painter();
-    p.circle_filled(c, 15.0, PANEL);
-    p.circle_stroke(c, 15.0, Stroke::new(1.0, col));
+    p.circle_filled(c, 15.0, if resp.hovered() { INK_SOFT } else { INK });
+    let col = if on { Color32::from_rgb(0xf0, 0x6a, 0x4b) } else { VIZ_MUTED };
     let arc: Vec<Pos2> = (0..=32)
         .map(|i| {
             let a = PI * 0.22 + i as f32 / 32.0 * PI * 1.56;
-            pos2(c.x + 8.0 * a.sin(), c.y - 8.0 * a.cos())
+            pos2(c.x + 7.5 * a.sin(), c.y - 7.5 * a.cos())
         })
         .collect();
     p.add(Shape::line(arc, Stroke::new(2.0, col)));
@@ -359,11 +386,6 @@ fn wheel(ui: &egui::Ui) -> f32 {
     })
 }
 
-fn panel_frame(ui: &egui::Ui, r: Rect) {
-    ui.painter().rect_filled(r, 8.0, PANEL);
-    ui.painter().rect_stroke(r.shrink(0.5), 8.0, Stroke::new(1.0, PANEL_EDGE), StrokeKind::Inside);
-}
-
 // ---------------------------------------------------------------------------------------------
 // header + decay preview
 
@@ -420,7 +442,7 @@ fn preset_bar(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePa
     let mut save = ui.button("Save");
     if let Some(e) = &st.preset_error {
         save = save.on_hover_text(e);
-        ui.colored_label(ACCENT, "!").on_hover_text(e);
+        ui.colored_label(LAMP, "!").on_hover_text(e);
     }
     if save.clicked() {
         // a ready-made name, so saving works even if the host swallows typing
@@ -448,9 +470,7 @@ fn preset_bar(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePa
 }
 
 fn paint_header(ui: &egui::Ui, r: Rect) {
-    let p = ui.painter();
-    let a = p.text(r.left_center(), Align2::LEFT_CENTER, "PLATE", font(24.0), TEXT);
-    p.text(pos2(a.right() + 8.0, r.center().y), Align2::LEFT_CENTER, "REVERB", font(24.0), ACCENT);
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Plate Reverb", font(23.0), INK);
 }
 
 fn update_button(ui: &mut egui::Ui, r: Rect, updater: &Updater) {
@@ -476,69 +496,21 @@ fn update_button(ui: &mut egui::Ui, r: Rect, updater: &Updater) {
             _ => updater.check(),
         }
     }
-    child.label(egui::RichText::new(crate::update::CURRENT.unwrap_or("dev build")).color(MUTED).size(11.0));
+    child.label(egui::RichText::new(crate::update::CURRENT.unwrap_or("dev build")).color(INK_SOFT).size(11.0));
 }
 
-/// 5x7 dot-matrix glyphs (one byte per row, bit 4 = leftmost) for the display readouts.
-fn glyph(c: char) -> [u8; 7] {
-    match c {
-        '0' => [14, 17, 19, 21, 25, 17, 14],
-        '1' => [4, 12, 4, 4, 4, 4, 14],
-        '2' => [14, 17, 1, 2, 4, 8, 31],
-        '3' => [30, 1, 1, 14, 1, 1, 30],
-        '4' => [2, 6, 10, 18, 31, 2, 2],
-        '5' => [31, 16, 30, 1, 1, 17, 14],
-        '6' => [6, 8, 16, 30, 17, 17, 14],
-        '7' => [31, 1, 2, 4, 8, 8, 8],
-        '8' => [14, 17, 17, 14, 17, 17, 14],
-        '9' => [14, 17, 17, 15, 1, 2, 12],
-        'A' => [14, 17, 17, 31, 17, 17, 17],
-        'C' => [14, 17, 16, 16, 16, 17, 14],
-        'D' => [30, 17, 17, 17, 17, 17, 30],
-        'E' => [31, 16, 16, 30, 16, 16, 31],
-        'L' => [16, 16, 16, 16, 16, 16, 31],
-        'M' => [17, 27, 21, 21, 17, 17, 17],
-        'P' => [30, 17, 17, 30, 16, 16, 16],
-        'R' => [30, 17, 17, 30, 20, 18, 17],
-        'S' => [15, 16, 16, 14, 1, 1, 30],
-        'T' => [31, 4, 4, 4, 4, 4, 4],
-        'Y' => [17, 17, 10, 4, 4, 4, 4],
-        '.' => [0, 0, 0, 0, 0, 12, 12],
-        _ => [0; 7],
-    }
-}
-
-/// Draws `text` as dots, `dot` pixels apart. `right` aligns the text's right edge to `pos`.
-fn dot_text(p: &egui::Painter, pos: Pos2, text: &str, dot: f32, right: bool, color: Color32) {
-    let width = (text.chars().count() as f32 * 6.0 - 1.0) * dot;
-    let x0 = if right { pos.x - width } else { pos.x };
-    for (i, c) in text.chars().enumerate() {
-        for (row, bits) in glyph(c.to_ascii_uppercase()).into_iter().enumerate() {
-            for col in 0..5 {
-                if bits & (16 >> col) != 0 {
-                    let centre = pos2(x0 + (i * 6 + col) as f32 * dot + dot * 0.5, pos.y + row as f32 * dot + dot * 0.5);
-                    p.circle_filled(centre, dot * 0.42, color);
-                }
-            }
-        }
-    }
-}
-
-/// Stereo output level meter.
+/// Stereo output level meter: two horizontal bars.
 fn paint_meter(p: &egui::Painter, r: Rect, levels: [f32; 2]) {
-    const SEGMENTS: usize = 16;
     const RANGE_DB: f32 = 48.0;
-    let w = (r.width() - 3.0) * 0.5;
-    let h = r.height() / SEGMENTS as f32;
+    let h = (r.height() - 2.0) * 0.5;
+    p.text(pos2(r.left() - 8.0, r.center().y), Align2::RIGHT_CENTER, "Out", font(11.0), INK_SOFT);
     for (ch, level) in levels.into_iter().enumerate() {
-        let lit = ((1.0 + 20.0 * level.max(1e-6).log10() / RANGE_DB).clamp(0.0, 1.0) * SEGMENTS as f32).round() as usize;
-        let x = r.left() + ch as f32 * (w + 3.0);
-        for k in 0..SEGMENTS {
-            let seg = Rect::from_min_size(pos2(x, r.bottom() - (k + 1) as f32 * h), vec2(w, h - 2.0));
-            p.rect_filled(seg, 1.0, if k < lit { ACCENT } else { GRID });
-        }
+        let lit = (1.0 + 20.0 * level.max(1e-6).log10() / RANGE_DB).clamp(0.0, 1.0);
+        let bar = Rect::from_min_size(pos2(r.left(), r.top() + ch as f32 * (h + 2.0)), vec2(r.width(), h));
+        p.rect_filled(bar, 1.0, VIZ_BG);
+        let col = if level >= 1.0 { LAMP } else { SIGNAL };
+        p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * lit, h)), 1.0, col);
     }
-    p.text(pos2(r.center().x, r.bottom() + 9.0), Align2::CENTER_CENTER, "OUT", font(10.0), MUTED);
 }
 
 /// What a drag on the decay graph is changing.
@@ -547,12 +519,6 @@ enum Grab {
     PreDelay,
     Time,
     Damping,
-}
-
-fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
 }
 
 /// The damping frequency whose high-frequency decay time is closest to `target` seconds.
@@ -569,188 +535,121 @@ fn damping_for(target: f64, rt: f64, sr: f64) -> f32 {
     (lo * hi).sqrt() as f32
 }
 
-/// The decay preview, which can also be shaped with the mouse.
+/// The frame both displays share.
+fn display_frame(p: &egui::Painter, r: Rect) {
+    p.rect_filled(r, 3.0, VIZ_BG);
+    p.rect_stroke(r.shrink(0.5), 3.0, Stroke::new(1.0, INK), StrokeKind::Inside);
+}
+
+/// A draggable numbered node, drawn the same way on both displays.
+fn paint_node(p: &egui::Painter, c: Pos2, number: usize, selected: bool, hovered: bool, col: Color32) {
+    if selected || hovered {
+        p.circle_filled(c, 12.0, col.gamma_multiply(0.18));
+    }
+    p.circle_filled(c, 7.5, if selected { col } else { VIZ_BG });
+    p.circle_stroke(c, 7.5, Stroke::new(1.5, col));
+    p.text(c, Align2::CENTER_CENTER, format!("{number}"), font(10.0), if selected { VIZ_BG } else { col });
+}
+
+/// The decay curve (level against time), drawn like the EQ graph. Node 1 sets the pre-delay,
+/// node 2 the reverb time and node 3 the damping.
 fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams, st: &mut UiState, sr: f32) {
-    let levels = st.levels;
     let p = ui.painter().clone();
-    p.rect_filled(r, 8.0, VIZ_BG);
-    p.rect_stroke(r.shrink(0.5), 8.0, Stroke::new(1.0, PANEL_EDGE), StrokeKind::Inside);
+    display_frame(&p, r);
 
-    let inner = r.shrink2(vec2(16.0, 12.0));
-    let line2 = inner.top() + 22.0;
-    let plot = Rect::from_min_max(pos2(inner.left(), line2 + 30.0), pos2(inner.right() - 36.0, inner.bottom() - 14.0));
-
-    // time axis in whole steps, held still during a drag so the curve stays under the mouse
-    let needed = params.predelay.value() * 0.001 + params.time.value() * 1.15;
-    let (step, ticks) = st.drag.map(|(_, step, ticks)| (step, ticks)).unwrap_or_else(|| {
-        let step = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0].into_iter().find(|s| needed / s <= 5.0).unwrap_or(10.0);
-        (step, (needed / step).ceil().max(1.0) as usize)
-    });
-    let t_max = step * ticks as f32;
-    let x = |t: f32| plot.left() + t / t_max * plot.width();
-    let top = plot.top() + 2.0;
+    let mut plot = r.shrink2(vec2(12.0, 12.0));
+    plot.min.y += 18.0; // room for the legend
+    plot.max.x -= 30.0; // room for the dB labels
+    plot.max.y -= 12.0; // room for the time labels
 
     let pd = params.predelay.value() * 0.001;
     let rt = params.time.value();
     let rt_high = engine::decay_time(rt as f64, params.damping.value() as f64, HIGH_HZ, sr as f64) as f32;
 
-    let peak_pt = pos2(x(pd + 0.01), top);
-    let end_pt = pos2(x(pd + rt), plot.bottom());
-    let high_end_pt = pos2(x(pd + rt_high), plot.bottom());
-
-    // 7 interactive nodes along the reverb curve (starting at the peak/start of the reverb)
-    let pts: [(Grab, Pos2, Color32); 7] = [
-        (Grab::PreDelay, peak_pt, ACCENT),
-        (Grab::PreDelay, peak_pt.lerp(pos2(x(pd + rt), plot.bottom()), 0.14), ACCENT),
-        (Grab::Damping, peak_pt.lerp(high_end_pt, 0.28), TEXT),
-        (Grab::Time, peak_pt.lerp(end_pt, 0.40), ACCENT),
-        (Grab::Damping, peak_pt.lerp(high_end_pt, 0.62), TEXT),
-        (Grab::Time, peak_pt.lerp(end_pt, 0.72), ACCENT),
-        (Grab::Time, peak_pt.lerp(end_pt, 0.90), ACCENT),
-    ];
-
-    let resp = ui
-        .interact(plot.expand(8.0), egui::Id::unique("decay_graph"), Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::Crosshair);
-
-    let grab_at = |pos: Pos2| {
-        if let Some((g, _, _)) = pts
-            .iter()
-            .filter(|(_, pt, _)| pos.distance(*pt) <= 13.0)
-            .min_by(|a, b| pos.distance(a.1).total_cmp(&pos.distance(b.1)))
-        {
-            return *g;
-        }
-        let to_high = distance_to_segment(pos, peak_pt, high_end_pt);
-        let to_tail = distance_to_segment(pos, peak_pt, end_pt);
-        if pos.x <= peak_pt.x + 10.0 {
-            Grab::PreDelay
-        } else if to_high < 9.0 && to_high < to_tail {
-            Grab::Damping
-        } else {
-            Grab::Time
-        }
-    };
-    let param_of = |g: Grab| match g {
-        Grab::PreDelay => &params.predelay,
-        Grab::Time => &params.time,
-        Grab::Damping => &params.damping,
-    };
-    let apply = |g: Grab, pos: Pos2| {
-        let t = (pos.x - plot.left()) / plot.width() * t_max;
-        let pd_now = params.predelay.value() * 0.001;
-        let depth = ((pos.y - top) / (plot.bottom() - top)).clamp(0.05, 1.0);
-        let length = 0.01 + (t - pd_now - 0.01).max(0.0) / depth;
-        let value = match g {
-            Grab::PreDelay => (t * 1000.0).clamp(0.0, 250.0),
-            Grab::Time => length.min(t_max - pd_now).clamp(0.1, 20.0),
-            Grab::Damping => damping_for(length as f64, params.time.value() as f64, sr as f64),
-        };
-        setter.set_parameter(param_of(g), value);
-    };
-
-    if resp.drag_started() {
-        let origin = ui.input(|i| i.pointer.press_origin());
-        let origin = origin.map(|o| match ui.ctx().layer_transform_from_global(resp.layer_id) {
-            Some(tr) => tr * o,
-            None => o,
-        });
-        if let Some(pos) = origin.or(resp.interact_pointer_pos()) {
-            let g = grab_at(pos);
-            setter.begin_set_parameter(param_of(g));
-            st.drag = Some((g, step, ticks));
-        }
-    }
-    if let (Some((g, ..)), Some(pos)) = (st.drag, resp.interact_pointer_pos()) {
-        apply(g, pos);
-    }
-    if resp.drag_stopped() {
-        if let Some((g, ..)) = st.drag.take() {
-            setter.end_set_parameter(param_of(g));
-        }
-    }
-    if resp.clicked() || resp.double_clicked() {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let g = grab_at(pos);
-            let param = param_of(g);
-            setter.begin_set_parameter(param);
-            if resp.double_clicked() {
-                setter.set_parameter_normalized(param, param.default_normalized_value());
-            } else {
-                apply(g, pos);
-            }
-            setter.end_set_parameter(param);
-        }
-    }
-
-    p.text(
-        pos2(r.center().x, inner.top() + 8.0),
-        Align2::CENTER_CENTER,
-        "drag: start = pre-delay · tail = time · dashed = damping",
-        font(10.0),
-        MUTED,
-    );
-
-    // readouts
-    let dot = 2.5;
-    let line2 = inner.top() + 22.0;
-    dot_text(&p, inner.left_top(), "PLATE", dot, false, ACCENT);
-    dot_text(&p, pos2(inner.left(), line2), &format!("PRE {:.1} MS", pd * 1000.0), dot, false, ACCENT);
-    dot_text(&p, inner.right_top(), "DECAY", dot, true, ACCENT);
-    dot_text(&p, pos2(inner.right(), line2), &format!("{rt:.2} S"), dot, true, ACCENT);
-
-    paint_meter(&p, Rect::from_min_max(pos2(inner.right() - 22.0, plot.top()), pos2(inner.right(), plot.bottom())), levels);
+    // time axis in whole steps, held still during a drag so the node stays under the mouse
+    let needed = pd + rt * 1.15;
+    let (step, ticks) = st.drag.map(|(_, step, ticks)| (step, ticks)).unwrap_or_else(|| {
+        let step = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0].into_iter().find(|s| needed / s <= 8.0).unwrap_or(10.0);
+        (step, (needed / step).ceil().max(1.0) as usize)
+    });
+    let t_max = step * ticks as f32;
+    let x = |t: f32| plot.left() + t / t_max * plot.width();
+    let y = |db: f32| plot.top() + db / DECAY_DB_MIN * plot.height();
 
     for i in 0..=ticks {
         let t = step * i as f32;
-        let align = if i == 0 { Align2::LEFT_CENTER } else if i == ticks { Align2::RIGHT_CENTER } else { Align2::CENTER_CENTER };
+        p.line_segment([pos2(x(t), plot.top()), pos2(x(t), plot.bottom())], Stroke::new(1.0, GRID));
         let digits = if step < 0.5 { 2 } else { 1 };
-        p.text(pos2(x(t), plot.bottom() + 9.0), align, format!("{t:.digits$} s"), font(10.0), MUTED);
+        p.text(pos2(x(t), plot.bottom() + 8.0), Align2::CENTER_CENTER, format!("{t:.digits$}s"), font(10.0), VIZ_MUTED);
     }
-    for i in 1..4 {
-        let yy = plot.top() + plot.height() * i as f32 / 4.0;
-        p.line_segment([pos2(plot.left(), yy), pos2(plot.right(), yy)], Stroke::new(1.0, GRID));
-    }
-
-    let start = pos2(x(pd), plot.bottom());
-    // filled tail, hatched with vertical lines
-    let mut hx = peak_pt.x;
-    while hx < end_pt.x {
-        let t = (hx - peak_pt.x) / (end_pt.x - peak_pt.x);
-        let top_y = peak_pt.y + t * (end_pt.y - peak_pt.y);
-        p.line_segment([pos2(hx, top_y), pos2(hx, plot.bottom())], Stroke::new(1.5, ACCENT.gamma_multiply(0.30)));
-        hx += 5.0;
-    }
-    fill_under(ui, &[peak_pt, end_pt], plot.bottom(), ACCENT.gamma_multiply(0.20), ACCENT.gamma_multiply(0.02));
-    p.add(Shape::line(vec![pos2(plot.left(), plot.bottom()), start, peak_pt, end_pt, plot.right_bottom()], Stroke::new(1.6, ACCENT)));
-
-    // high-frequency decay, shortened by the damping control
-    let high = [peak_pt, high_end_pt];
-    p.extend(Shape::dashed_line(&high, Stroke::new(1.4, TEXT.gamma_multiply(0.7)), 2.0, 3.0));
-
-    let active_grab = st.drag.map(|(g, ..)| g);
-    for (idx, (g, at, col)) in pts.iter().enumerate() {
-        let hot = active_grab == Some(*g);
-        let rad = if hot { 6.2 } else { 4.8 };
-        p.circle_filled(*at, rad, if hot { *col } else { VIZ_BG });
-        p.circle_stroke(*at, rad, Stroke::new(if hot { 2.0 } else { 1.6 }, *col));
-        p.text(
-            pos2(at.x, at.y - 10.0),
-            Align2::CENTER_CENTER,
-            &format!("{}", idx + 1),
-            font(9.0),
-            *col,
-        );
+    for db in [0, -12, -24, -36, -48, -60] {
+        let yy = y(db as f32);
+        let c = if db == 0 { AXIS } else { GRID };
+        p.line_segment([pos2(plot.left(), yy), pos2(plot.right(), yy)], Stroke::new(1.0, c));
+        p.text(pos2(plot.right() + 5.0, yy), Align2::LEFT_CENTER, format!("{db}"), font(10.0), VIZ_MUTED);
     }
 
-    let legend = pos2(plot.right(), plot.top() + 6.0);
-    let a = p.text(legend, Align2::RIGHT_CENTER, "HIGH (8 kHz)", font(10.0), MUTED);
-    p.extend(Shape::dashed_line(
-        &[pos2(a.left() - 24.0, legend.y), pos2(a.left() - 6.0, legend.y)],
-        Stroke::new(1.4, TEXT.gamma_multiply(0.7)),
-        2.0,
-        3.0,
-    ));
+    // an exponential decay is a straight line in dB; it can run past the right edge
+    let start = pos2(x(pd), y(0.0));
+    let tail = |time: f32| {
+        let end = (pd + time).min(t_max);
+        pos2(x(end), y(DECAY_DB_MIN * (end - pd) / time))
+    };
+    let (end, high_end) = (tail(rt), tail(rt_high));
+    fill_under(ui, &[start, end], plot.bottom(), SIGNAL.gamma_multiply(0.38), SIGNAL.gamma_multiply(0.02));
+    p.add(Shape::line(vec![start, high_end], Stroke::new(1.0, SIGNAL.gamma_multiply(0.85))));
+    let curve = vec![pos2(plot.left(), plot.bottom()), pos2(start.x, plot.bottom()), start, end];
+    p.add(Shape::line(curve.clone(), Stroke::new(5.0, TRACE.gamma_multiply(0.12))));
+    p.add(Shape::line(curve, Stroke::new(1.8, TRACE)));
+
+    // nodes: at the onset, halfway down the decay, and three quarters down the high band
+    let nodes = [
+        (Grab::PreDelay, start, &params.predelay),
+        (Grab::Time, pos2(x(pd + rt * 0.5), y(DECAY_DB_MIN * 0.5)), &params.time),
+        (Grab::Damping, pos2(x(pd + rt_high * 0.75), y(DECAY_DB_MIN * 0.75)), &params.damping),
+    ];
+    for (i, (grab, c, param)) in nodes.into_iter().enumerate() {
+        let hit = Rect::from_center_size(c, vec2(22.0, 22.0));
+        let cursor = egui::CursorIcon::ResizeHorizontal;
+        let resp = ui
+            .interact(hit, egui::Id::unique(("decay_node", i)), Sense::click_and_drag())
+            .on_hover_and_drag_cursor(cursor);
+        if resp.drag_started() {
+            setter.begin_set_parameter(param);
+            st.drag = Some((grab, step, ticks));
+        }
+        let held = st.drag.is_some_and(|(g, ..)| g == grab);
+        if let (true, true, Some(pos)) = (held, resp.dragged(), resp.interact_pointer_pos()) {
+            let t = (pos.x - plot.left()) / plot.width() * t_max;
+            let value = match grab {
+                Grab::PreDelay => (t * 1000.0).clamp(0.0, 250.0),
+                Grab::Time => ((t - pd) / 0.5).clamp(0.1, 20.0),
+                Grab::Damping => damping_for(((t - pd) / 0.75).max(0.0) as f64, rt as f64, sr as f64),
+            };
+            setter.set_parameter(param, value);
+        }
+        if held && resp.drag_stopped() {
+            st.drag = None;
+            setter.end_set_parameter(param);
+        }
+        if resp.double_clicked() {
+            setter.begin_set_parameter(param);
+            setter.set_parameter_normalized(param, param.default_normalized_value());
+            setter.end_set_parameter(param);
+        }
+        let resp = resp.on_hover_text(match grab {
+            Grab::PreDelay => "Pre-delay: drag sideways, double-click to reset",
+            Grab::Time => "Reverb time: drag sideways, double-click to reset",
+            Grab::Damping => "Damping: drag sideways, double-click to reset",
+        });
+        paint_node(&p, c, i + 1, held, resp.hovered(), SIGNAL);
+    }
+
+    let top = r.top() + 16.0;
+    p.text(pos2(plot.left() + 4.0, top), Align2::LEFT_CENTER, "Decay", font(11.0), TRACE);
+    p.text(pos2(plot.left() + 50.0, top), Align2::LEFT_CENTER, "8 kHz", font(11.0), SIGNAL);
+    let readout = format!("Pre-delay {:.1} ms     Time {rt:.2} s", pd * 1000.0);
+    p.text(pos2(r.right() - 12.0, top), Align2::RIGHT_CENTER, readout, font(11.0), TRACE);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -788,8 +687,7 @@ fn set_f(setter: &ParamSetter, p: &FloatParam, v: f32) {
 }
 
 fn eq_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams, st: &mut UiState, sr: f32) {
-    ui.painter().rect_filled(r, 8.0, VIZ_BG);
-    ui.painter().rect_stroke(r.shrink(0.5), 8.0, Stroke::new(1.0, PANEL_EDGE), StrokeKind::Inside);
+    display_frame(ui.painter(), r);
 
     let mut plot = r.shrink2(vec2(12.0, 12.0));
     plot.max.x -= 30.0; // room for the EQ dB labels
@@ -804,13 +702,13 @@ fn eq_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePara
             let xx = ax.x_of(f);
             p.line_segment([pos2(xx, plot.top()), pos2(xx, plot.bottom())], Stroke::new(1.0, GRID));
             let label = if f >= 1000.0 { format!("{}k", f / 1000.0) } else { format!("{f}") };
-            p.text(pos2(xx, plot.bottom() + 8.0), Align2::CENTER_CENTER, label, font(10.0), MUTED);
+            p.text(pos2(xx, plot.bottom() + 8.0), Align2::CENTER_CENTER, label, font(10.0), VIZ_MUTED);
         }
         for db in [-18, -12, -6, 0, 6, 12, 18] {
             let yy = ax.eq_y(db as f32);
-            let c = if db == 0 { PANEL_EDGE } else { GRID };
+            let c = if db == 0 { AXIS } else { GRID };
             p.line_segment([pos2(plot.left(), yy), pos2(plot.right(), yy)], Stroke::new(1.0, c));
-            p.text(pos2(plot.right() + 5.0, yy), Align2::LEFT_CENTER, format!("{db:+}"), font(10.0), MUTED);
+            p.text(pos2(plot.right() + 5.0, yy), Align2::LEFT_CENTER, format!("{db:+}"), font(10.0), VIZ_MUTED);
         }
     }
 
@@ -827,10 +725,10 @@ fn eq_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePara
             .collect()
     };
     let wet = trace(&st.wet);
-    fill_under(ui, &wet, plot.bottom(), ACCENT.gamma_multiply(0.38), ACCENT.gamma_multiply(0.02));
-    ui.painter().add(Shape::line(wet, Stroke::new(1.0, ACCENT.gamma_multiply(0.85))));
+    fill_under(ui, &wet, plot.bottom(), SIGNAL.gamma_multiply(0.38), SIGNAL.gamma_multiply(0.02));
+    ui.painter().add(Shape::line(wet, Stroke::new(1.0, SIGNAL.gamma_multiply(0.85))));
     let inp = trace(&st.input);
-    ui.painter().add(Shape::line(inp, Stroke::new(1.0, TEXT.gamma_multiply(0.45))));
+    ui.painter().add(Shape::line(inp, Stroke::new(1.0, TRACE.gamma_multiply(0.45))));
 
     // EQ response curve
     let bands: [BandParams; NUM_BANDS] = std::array::from_fn(|i| params.eq_bands[i].band());
@@ -841,7 +739,7 @@ fn eq_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePara
             pos2(plot.left() + plot.width() * i as f32 / cols as f32, ax.eq_y(db.clamp(-GAIN_RANGE_DB as f32, GAIN_RANGE_DB as f32)))
         })
         .collect();
-    let curve_col = if eq_on { TEXT } else { MUTED.gamma_multiply(0.6) };
+    let curve_col = if eq_on { TRACE } else { VIZ_MUTED.gamma_multiply(0.6) };
     ui.painter().add(Shape::line(curve.clone(), Stroke::new(5.0, curve_col.gamma_multiply(0.12))));
     ui.painter().add(Shape::line(curve, Stroke::new(1.8, curve_col)));
 
@@ -884,27 +782,15 @@ fn eq_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePara
         }
 
         let sel = st.selected == i;
-        let col = if eq_on { ACCENT } else { MUTED };
-        let p = ui.painter();
-        if sel || resp.hovered() {
-            p.circle_filled(c, 12.0, col.gamma_multiply(0.18));
-        }
-        p.circle_filled(c, 7.5, if sel { col } else { VIZ_BG });
-        p.circle_stroke(c, 7.5, Stroke::new(1.5, col));
-        p.text(c, Align2::CENTER_CENTER, format!("{}", i + 1), font(10.0), if sel { VIZ_BG } else { col });
+        let col = if eq_on { SIGNAL } else { VIZ_MUTED };
+        let resp = resp.on_hover_text("Drag to set, scroll for Q, double-click to reset gain");
+        paint_node(ui.painter(), c, i + 1, sel, resp.hovered(), col);
     }
 
     // legend
     let p = ui.painter();
-    p.text(pos2(plot.left() + 4.0, plot.top() + 4.0), Align2::LEFT_TOP, "WET (post-EQ)", font(10.0), ACCENT);
-    p.text(pos2(plot.left() + 92.0, plot.top() + 4.0), Align2::LEFT_TOP, "INPUT", font(10.0), TEXT.gamma_multiply(0.6));
-    p.text(
-        pos2(plot.right() - 4.0, plot.top() + 4.0),
-        Align2::RIGHT_TOP,
-        format!("{:.0} … 0 dBFS", SPEC_DB_MIN.max(FLOOR_DB)),
-        font(10.0),
-        MUTED,
-    );
+    p.text(pos2(plot.left() + 4.0, plot.top() + 4.0), Align2::LEFT_TOP, "Reverb", font(11.0), SIGNAL);
+    p.text(pos2(plot.left() + 56.0, plot.top() + 4.0), Align2::LEFT_TOP, "Input", font(10.0), TRACE.gamma_multiply(0.6));
 }
 
 fn band_strip(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams, selected: usize) {
@@ -912,18 +798,18 @@ fn band_strip(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePa
     child.spacing_mut().item_spacing.x = 10.0;
 
     let mut on = params.eq_on.load(Ordering::Relaxed);
-    if child.checkbox(&mut on, "REVERB EQ").changed() {
+    if child.checkbox(&mut on, "Reverb EQ").changed() {
         params.eq_on.store(on, Ordering::Relaxed);
     }
     child.separator();
 
     let b = &params.eq_bands[selected];
     let kind = match BAND_KINDS[selected] {
-        eq::BandKind::LowShelf => "LOW SHELF",
-        eq::BandKind::Peak => "PEAK",
-        eq::BandKind::HighShelf => "HIGH SHELF",
+        eq::BandKind::LowShelf => "low shelf",
+        eq::BandKind::Peak => "peak",
+        eq::BandKind::HighShelf => "high shelf",
     };
-    child.label(egui::RichText::new(format!("BAND {}  {}", selected + 1, kind)).color(ACCENT).size(11.0));
+    child.label(egui::RichText::new(format!("Band {}, {}", selected + 1, kind)).color(INK).size(12.0));
 
     let mut f = b.freq.value();
     let f_speed = (f * 0.01).max(0.5);
@@ -947,72 +833,25 @@ fn band_strip(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePa
     {
         set_f(setter, &b.q, q);
     }
-    child.label(egui::RichText::new("drag nodes · scroll = Q · double-click = reset gain").color(MUTED).size(10.0));
 }
 
 // ---------------------------------------------------------------------------------------------
 // knobs
 
 fn knob_panel(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, title: &str, knobs: &[(&FloatParam, &str)]) {
-    // the CHARACTER panel already has its frame, which also holds the slider
-    if title != "CHARACTER" {
-        panel_frame(ui, r);
-    }
+    // a printed section heading with a rule running to the edge
     let p = ui.painter();
-    p.text(pos2(r.left() + 14.0, r.top() + 15.0), Align2::LEFT_CENTER, title, font(10.5), ACCENT.gamma_multiply(0.9));
+    let heading = p.text(pos2(r.left() + 4.0, r.top() + 9.0), Align2::LEFT_CENTER, title, font(14.0), INK);
     p.line_segment(
-        [pos2(r.left() + 14.0, r.top() + 26.0), pos2(r.right() - 14.0, r.top() + 26.0)],
-        Stroke::new(1.0, PANEL_EDGE),
+        [pos2(heading.right() + 10.0, r.top() + 10.0), pos2(r.right() - 4.0, r.top() + 10.0)],
+        Stroke::new(1.0, RULE),
     );
-    let inner = Rect::from_min_max(pos2(r.left() + 10.0, r.top() + 30.0), pos2(r.right() - 10.0, r.bottom() - 6.0));
+    let inner = Rect::from_min_max(pos2(r.left(), r.top() + 26.0), pos2(r.right(), r.bottom() - 4.0));
     let w = inner.width() / knobs.len() as f32;
     for (i, (param, label)) in knobs.iter().enumerate() {
         let cell = Rect::from_min_size(pos2(inner.left() + w * i as f32, inner.top()), vec2(w, inner.height()));
         knob(ui, setter, *param, cell, label);
     }
-}
-
-/// A horizontal slider: click or drag to set, scroll to nudge, double-click to reset.
-fn slider(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, r: Rect, label: &str) {
-    let track = Rect::from_min_max(pos2(r.left() + 66.0, r.center().y - 3.0), pos2(r.right() - 46.0, r.center().y + 3.0));
-    let area = Rect::from_min_max(pos2(track.left() - 8.0, r.top()), pos2(track.right() + 8.0, r.bottom()));
-    let resp = ui.interact(area, egui::Id::unique(("slider", param.name())), Sense::click_and_drag());
-    if resp.drag_started() {
-        setter.begin_set_parameter(param);
-    }
-    if let (true, Some(pos)) = (resp.dragged(), resp.interact_pointer_pos()) {
-        setter.set_parameter_normalized(param, ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0));
-    }
-    if resp.drag_stopped() {
-        setter.end_set_parameter(param);
-    }
-    let mut one_shot = None;
-    if resp.double_clicked() {
-        one_shot = Some(param.default_normalized_value());
-    } else if let (true, Some(pos)) = (resp.clicked(), resp.interact_pointer_pos()) {
-        one_shot = Some((pos.x - track.left()) / track.width());
-    } else if resp.hovered() {
-        let scroll = wheel(ui);
-        if scroll != 0.0 {
-            one_shot = Some(param.unmodulated_normalized_value() + scroll * 0.02);
-        }
-    }
-    if let Some(v) = one_shot {
-        setter.begin_set_parameter(param);
-        setter.set_parameter_normalized(param, v.clamp(0.0, 1.0));
-        setter.end_set_parameter(param);
-    }
-
-    let v = param.unmodulated_normalized_value();
-    let handle = pos2(track.left() + v * track.width(), track.center().y);
-    let p = ui.painter();
-    p.text(r.left_center(), Align2::LEFT_CENTER, label, font(11.0), MUTED);
-    p.rect_filled(track, 3.0, Color32::from_rgb(0x2b, 0x2f, 0x36));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(handle.x, track.max.y)), 3.0, ACCENT);
-    p.circle_filled(handle, 7.0, ACCENT);
-    p.circle_filled(handle, 3.0, VIZ_BG);
-    let value = param.normalized_value_to_string(v, true);
-    p.text(r.right_center(), Align2::RIGHT_CENTER, value, font(12.0), TEXT);
 }
 
 fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, cell: Rect, label: &str) {
@@ -1052,32 +891,27 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, cell: Rect,
 
     // drawing
     let p = ui.painter();
-    p.text(label_r.center(), Align2::CENTER_CENTER, label, font(11.0), MUTED);
-    let value = param.normalized_value_to_string(param.unmodulated_normalized_value(), true);
-    p.text(value_r.center(), Align2::CENTER_CENTER, value, font(12.0), TEXT);
+    p.text(label_r.center(), Align2::CENTER_CENTER, label, font(12.0), INK_SOFT);
+    let pos = param.unmodulated_normalized_value();
+    let value = param.normalized_value_to_string(pos, true);
+    p.text(value_r.center(), Align2::CENTER_CENTER, value, font(12.0), INK);
 
     let c = area.center();
-    let r = d * 0.5 - 3.0;
-    let track_w = (r * 0.11).max(3.0);
-    let arc_r = r - track_w * 0.5;
-    let (a0, a1) = (PI * 1.2, PI * 2.8);
-    let pos = param.unmodulated_normalized_value();
+    let r = d * 0.5 - 2.0;
+    let (a0, a1) = (PI * 1.25, PI * 2.75);
     let ang = a0 + pos * (a1 - a0);
     let pt = |a: f32, rad: f32| pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
-    let arc = |from: f32, to: f32| -> Vec<Pos2> {
-        let n = (((to - from).abs() / 0.05) as usize).max(2);
-        (0..=n).map(|i| pt(from + (to - from) * i as f32 / n as f32, arc_r)).collect()
-    };
-    let hot = resp.hovered() || resp.dragged();
-    p.add(Shape::line(arc(a0, a1), Stroke::new(track_w, Color32::from_rgb(0x2b, 0x2f, 0x36))));
-    if pos > 0.001 {
-        p.add(Shape::line(arc(a0, ang), Stroke::new(track_w + 6.0, ACCENT.gamma_multiply(if hot { 0.32 } else { 0.20 }))));
-        p.add(Shape::line(arc(a0, ang), Stroke::new(track_w, ACCENT)));
+    // scale printed on the panel
+    for i in 0..=10 {
+        let a = a0 + i as f32 / 10.0 * (a1 - a0);
+        let long = if i % 5 == 0 { 0.0 } else { 2.0 };
+        p.line_segment([pt(a, r * 0.84), pt(a, r - long)], Stroke::new(1.0, INK_SOFT));
     }
-    let br = r - track_w * 2.4;
-    p.circle_filled(c + vec2(0.0, 3.0), br, Color32::from_black_alpha(115));
-    p.circle_filled(c, br, Color32::from_rgb(0x3a, 0x3e, 0x46));
-    p.circle_stroke(c, br, Stroke::new(1.0, Color32::from_white_alpha(50)));
-    p.circle_filled(c, br * 0.6, Color32::from_rgb(0x24, 0x27, 0x2c));
-    p.line_segment([pt(ang, br * 0.42), pt(ang, br * 0.92)], Stroke::new(3.2, ACCENT));
+    let hot = resp.hovered() || resp.dragged();
+    p.circle_filled(c, r * 0.74, if hot { INK_SOFT } else { INK });
+    p.circle_filled(c, r * 0.56, Color32::from_rgb(0x2c, 0x2f, 0x2b));
+    p.line_segment([pt(ang, r * 0.22), pt(ang, r * 0.70)], Stroke::new(2.5, TRACE));
 }
+
+#[cfg(test)]
+mod tests;

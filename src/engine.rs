@@ -145,7 +145,7 @@ pub struct Params {
     /// Input lowpass.
     pub bandwidth_hz: f64,
     pub diffusion: f64,
-    /// Echo build-up inside the tank, 0..1. 1 is the classic plate.
+    /// How many echoes the plate produces, 0 (separate repeats) to 1 (the classic smooth plate).
     pub density: f64,
     /// Amount of sibilance/transient taming on the reverb input, 0..1.
     pub deess: f64,
@@ -415,10 +415,14 @@ impl PlateReverb {
         let fb = 10f64.powf(-3.0 * self.loop_sec / (4.0 * rt)).min(0.997);
         let damp_a = OnePoleLp::coeff(cur.damp_hz, sr);
         let bw_a = OnePoleLp::coeff(cur.bandwidth_hz, sr);
-        let g1 = 0.75 * cur.diffusion;
-        let g2 = 0.625 * cur.diffusion;
-        let gd1 = 0.70 * cur.diffusion * cur.density;
-        let gd2 = (fb + 0.15).clamp(0.25, 0.5) * cur.diffusion * cur.density;
+        // Density sets how many echoes there are: it opens the tank allpasses and, with them, most
+        // of the input smearing. Diffusion only softens the input. At 100% of both it is the
+        // classic plate.
+        let input = cur.diffusion * (0.1 + 0.9 * cur.density);
+        let g1 = 0.75 * input;
+        let g2 = 0.625 * input;
+        let gd1 = 0.70 * cur.density;
+        let gd2 = (fb + 0.15).clamp(0.25, 0.5) * cur.density;
 
         // input: two decorrelated diffuser chains keep some of the source's stereo image
         let pd = (cur.predelay_ms * 0.001 * sr).max(2.0);

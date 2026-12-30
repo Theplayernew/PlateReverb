@@ -157,3 +157,20 @@ fn deess_tames_sibilance_only() {
     println!("de-ess change: 8 kHz {high:.1} dB, 500 Hz {low:.1} dB");
     assert!(high < -4.0 && low.abs() < 0.5);
 }
+
+#[test]
+fn density_changes_how_many_echoes_there_are() {
+    // normalised echo density (Abel & Huang): near 0 = separate echoes, near 1 = smooth wash
+    let echo_density = |density: f64| {
+        let mut r = PlateReverb::new();
+        r.set_params(&Params { mix: 1.0, density, predelay_ms: 0.0, ..Params::default() });
+        r.prepare(48000.0);
+        let h: Vec<f64> = (0..19200).map(|i| r.process(if i == 0 { 1.0 } else { 0.0 }, 0.0).0).collect();
+        let h = &h[4800..];
+        let sd = (h.iter().map(|v| v * v).sum::<f64>() / h.len() as f64).sqrt();
+        h.iter().filter(|v| v.abs() > sd).count() as f64 / h.len() as f64 / 0.3173
+    };
+    let d: Vec<f64> = [0.0, 0.5, 1.0].map(echo_density).to_vec();
+    println!("echo density at 0 / 50 / 100 %: {d:.2?}");
+    assert!(d[0] < 0.3 && d[1] > d[0] + 0.15 && d[2] > d[1]);
+}

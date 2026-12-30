@@ -94,9 +94,10 @@ pub struct PlateParams {
     /// Host bypass (Cubase's bypass button).
     #[id = "bypass"]
     pub bypass: BoolParam,
-    /// The editor's power button. Separate from `bypass`, which the host owns.
-    #[id = "power"]
-    pub power: BoolParam,
+    /// The editor's power button. Saved with the project but not a host parameter: a parameter
+    /// edit only takes effect once the host echoes it back while audio is processing.
+    #[persist = "power_on"]
+    pub power_on: Arc<AtomicBool>,
     #[id = "predelay"]
     pub predelay: FloatParam,
     #[id = "time"]
@@ -131,7 +132,7 @@ pub struct PlateParams {
 
 impl PlateParams {
     pub fn enabled(&self) -> bool {
-        self.power.value()
+        self.power_on.load(Ordering::Relaxed) && !self.bypass.value()
     }
 }
 
@@ -154,7 +155,7 @@ impl Default for PlateParams {
             editor_state: EguiEditorState::from_size(editor::size(), 1.0),
             preset_name: Arc::new(RwLock::new("Init".to_string())),
             bypass: BoolParam::new("Bypass", false).make_bypass(),
-            power: BoolParam::new("Power", true),
+            power_on: Arc::new(AtomicBool::new(true)),
             predelay: FloatParam::new(
                 "Pre-Delay",
                 10.0,
