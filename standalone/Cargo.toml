@@ -1,0 +1,19 @@
+[package]
+name = "plate-reverb-standalone"
+version = "YYYY.M.D+HHMM"
+edition = "YYYY"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "plate-reverb"
+path = "src/main.rs"
+
+[features]
+asio = ["nice-plug/standalone-asio", "cpal/asio"]
+
+[dependencies]
+plate_reverb = { path = ".." }
+nice-plug = { version = "*", features = ["standalone"] }
+# scripts/sync.rs locks this to nice-plug's cpal
+cpal = "*"

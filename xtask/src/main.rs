@@ -1,3 +1,10 @@
+//! `dist` builds the release files; everything else goes to nice-plug's bundler.
+mod dist;
+
 fn main() -> nice_plug_xtask::Result<()> {
-    nice_plug_xtask::main()
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    match std::env::args().nth(1).as_deref() {
+        Some("dist") => dist::dist(&root),
+        _ => nice_plug_xtask::main(),
+    }
 }

@@ -1,6 +1,9 @@
 //! Self-updater. Network access happens only on a button press, on a background thread.
 //! Release tags are UTC timestamps (`YYYY-MM-DD_HHMM`), so newer tags sort higher.
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::Duration;
 use ureq::ResponseExt;
@@ -12,7 +15,6 @@ pub const CURRENT: Option<&str> = option_env!("PLATE_TAG");
 #[derive(Clone)]
 pub struct Release {
     pub tag: String,
-    url: String,
 }
 
 #[derive(Clone, Default)]
@@ -83,14 +85,23 @@ fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
         .map_err(|e| e.to_string())
 }
 
-fn asset_name() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "PlateReverb-VST3-Windows.zip"
+static STANDALONE: AtomicBool = AtomicBool::new(false);
+
+/// Called by the standalone app, whose own file is the executable and not a library.
+pub fn set_standalone() {
+    STANDALONE.store(true, Ordering::Relaxed);
+}
+
+fn asset_name(vst3: bool) -> String {
+    let os = if cfg!(target_os = "windows") {
+        "Windows"
     } else if cfg!(target_os = "macos") {
-        "PlateReverb-VST3-macOS.zip"
+        "macOS"
     } else {
-        "PlateReverb-VST3-Linux.zip"
-    }
+        "Linux"
+    };
+    let kind = if vst3 { "VST3" } else { "Standalone" };
+    format!("PlateReverb-{kind}-{os}.zip")
 }
 
 /// The tag from a `.../releases/tag/<tag>` address.
@@ -106,42 +117,107 @@ fn check() -> Result<Status, String> {
     if CURRENT.is_some_and(|c| tag.as_str() <= c) {
         return Ok(Status::UpToDate);
     }
-    let url = format!("https://github.com/{REPO}/releases/download/{tag}/{}", asset_name());
-    Ok(Status::Available(Release { tag, url }))
+    Ok(Status::Available(Release { tag }))
 }
 
-/// Replace the loaded plugin binary with the one from the release zip. The old file is renamed
-/// first, which works even while the DAW has it loaded.
-fn install(release: &Release) -> Result<Status, String> {
-    let target = process_path::get_dylib_path().ok_or("cannot locate the plugin file")?;
-    let name = target.file_name().and_then(|n| n.to_str()).ok_or("bad plugin path")?;
-    let dir = target.parent().ok_or("bad plugin path")?;
-    let folder = dir.file_name().and_then(|n| n.to_str()).ok_or("bad plugin path")?;
-    let suffix = format!("Contents/{folder}/{name}");
+/// Every installed binary: the running one, plus whatever the setup recorded.
+fn targets() -> Result<Vec<PathBuf>, String> {
+    let current = if STANDALONE.load(Ordering::Relaxed) {
+        std::env::current_exe().ok()
+    } else {
+        process_path::get_dylib_path()
+    };
+    let mut found = vec![current.ok_or("cannot locate the plugin file")?];
 
-    let mut zipped = Vec::new();
-    get(&release.url)?.into_body().into_reader().read_to_end(&mut zipped).map_err(|e| e.to_string())?;
+    let record: serde_json::Value = crate::preset::config_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("install.json")).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if let Some(app) = record["standalone"].as_str() {
+        found.push(app.into());
+    }
+    if let Some(bundle) = record["vst3"].as_str() {
+        let arches = std::fs::read_dir(PathBuf::from(bundle).join("Contents")).into_iter().flatten();
+        for arch in arches.filter_map(Result::ok) {
+            let files = std::fs::read_dir(arch.path()).into_iter().flatten().filter_map(Result::ok);
+            found.extend(files.map(|f| f.path()).filter(|f| {
+                f.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| matches!(n, "Plate Reverb" | "Plate Reverb.so" | "Plate Reverb.vst3"))
+            }));
+        }
+    }
+
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for path in found.into_iter().filter_map(|p| p.canonicalize().ok()).filter(|p| p.is_file()) {
+        if !unique.contains(&path) {
+            unique.push(path);
+        }
+    }
+    Ok(unique)
+}
+
+/// The new contents of `target`, taken from the release zip that holds its kind.
+fn fetch(release: &Release, target: &Path, cache: &mut HashMap<bool, Vec<u8>>) -> Result<Vec<u8>, String> {
+    let name = target.file_name().and_then(|n| n.to_str()).ok_or("bad install path")?;
+    let parent = target.parent().ok_or("bad install path")?;
+    let in_bundle = parent.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "Contents")
+        && parent.parent().and_then(|p| p.parent()).and_then(|p| p.extension()).is_some_and(|x| x == "vst3");
+    let suffix = match parent.file_name().and_then(|n| n.to_str()) {
+        Some(folder) if in_bundle => format!("Contents/{folder}/{name}"),
+        _ => name.to_string(),
+    };
+
+    if !cache.contains_key(&in_bundle) {
+        let url = format!(
+            "https://github.com/{REPO}/releases/download/{}/{}",
+            release.tag,
+            asset_name(in_bundle)
+        );
+        let mut zipped = Vec::new();
+        get(&url)?.into_body().into_reader().read_to_end(&mut zipped).map_err(|e| e.to_string())?;
+        cache.insert(in_bundle, zipped);
+    }
+    let zipped = cache.get(&in_bundle).ok_or("download failed")?;
     let mut archive = zip::ZipArchive::new(Cursor::new(zipped)).map_err(|e| e.to_string())?;
     let entry = archive
         .file_names()
         .filter_map(Result::ok)
         .find(|n| n.ends_with(&suffix))
-        .ok_or("release does not contain this plugin")?
+        .ok_or("release does not contain this file")?
         .to_string();
     let mut binary = Vec::new();
     archive.by_name(&entry).map_err(|e| e.to_string())?.read_to_end(&mut binary).map_err(|e| e.to_string())?;
+    Ok(binary)
+}
 
-    let new = dir.join(format!("{name}.new"));
-    let old = dir.join(format!("{name}.old"));
-    let io = |e: std::io::Error| format!("cannot write to the plugin folder: {e}");
-    std::fs::write(&new, &binary).map_err(io)?;
-    let perms = std::fs::metadata(&target).map_err(io)?.permissions();
-    std::fs::set_permissions(&new, perms).map_err(io)?;
+/// The old file is renamed first, which works even while it is loaded or running.
+fn replace(target: &Path, binary: &[u8]) -> std::io::Result<()> {
+    let with = |ext: &str| {
+        let mut name = target.as_os_str().to_owned();
+        name.push(ext);
+        PathBuf::from(name)
+    };
+    let (new, old) = (with(".new"), with(".old"));
+    std::fs::write(&new, binary)?;
+    std::fs::set_permissions(&new, std::fs::metadata(target)?.permissions())?;
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(&target, &old).map_err(io)?;
-    if let Err(e) = std::fs::rename(&new, &target) {
-        let _ = std::fs::rename(&old, &target);
-        return Err(io(e));
+    std::fs::rename(target, &old)?;
+    std::fs::rename(&new, target).inspect_err(|_| {
+        let _ = std::fs::rename(&old, target);
+    })
+}
+
+/// Downloads everything before touching any file.
+fn install(release: &Release) -> Result<Status, String> {
+    let mut cache = HashMap::new();
+    let mut updates = Vec::new();
+    for target in targets()? {
+        let binary = fetch(release, &target, &mut cache)?;
+        updates.push((target, binary));
+    }
+    for (target, binary) in updates {
+        replace(&target, &binary).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
     }
     Ok(Status::Installed)
 }

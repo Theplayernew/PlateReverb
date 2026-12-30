@@ -1,0 +1,21 @@
+[package]
+name = "plate-reverb-setup"
+version = "YYYY.M.D+HHMM"
+edition = "YYYY"
+license = "GPL-3.0-or-later"
+publish = false
+
+# its own workspace: eframe's egui may differ from the plugin's
+[workspace]
+
+[dependencies]
+eframe = { version = "*", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+serde_json = "*"
+zip = { version = "*", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+mslnk = "*"
+
+[profile.release]
+strip = "symbols"
+lto = true

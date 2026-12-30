@@ -59,11 +59,20 @@ pub fn apply(values: &Values, params: &PlateParams, setter: &ParamSetter) {
         setter.begin_set_parameter(p);
         setter.set_parameter_normalized(p, v);
         setter.end_set_parameter(p);
+        // Hosts only echo edits back while they process audio, and Cubase stops processing idle
+        // plugins, so also store the value here.
+        // SAFETY: the pointer is valid while `params` lives and the value is stored atomically.
+        unsafe { p.as_ptr()._internal_set_normalized_value(v) };
     }
     params.eq_on.store(values.get(EQ_ON).map_or(true, |v| *v >= 0.5), Ordering::Relaxed);
 }
 
 fn dir() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("Presets"))
+}
+
+/// Where presets, the theme choice and the setup's install record live.
+pub(crate) fn config_dir() -> Option<PathBuf> {
     let env = |key| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(target_os = "windows") {
         env("APPDATA")
@@ -72,7 +81,7 @@ fn dir() -> Option<PathBuf> {
     } else {
         env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")))
     };
-    base.map(|b| b.join("PlateReverb").join("Presets"))
+    base.map(|b| b.join("PlateReverb"))
 }
 
 fn is_factory(name: &str) -> bool {

@@ -1,4 +1,4 @@
-name: Build VST3
+name: Build
 on: [workflow_dispatch]
 
 jobs:
@@ -14,7 +14,8 @@ jobs:
       - id: tag
         shell: bash
         run: |
-          TZ=Asia/Beirut bash ./scripts/sync-cargo.sh
+          rustc scripts/sync.rs --out-dir target
+          TZ=Asia/Beirut ./target/sync
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
           tag=$(printf '%s' "$version" | sed -E 's/^([0-9]+)\.([0-9]+)\.([0-9]+)\+([0-9]{2})([0-9]{2})$/\1-\2-\3_\4\5/')
           echo "VERSION=$version" >> "$GITHUB_OUTPUT"
@@ -37,37 +38,28 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libgl-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-icccm4-dev \
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libwayland-dev pkg-config libgl-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-icccm4-dev \
             libxcb-dri2-0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcursor-dev libxkbcommon-x11-dev
-      - name: Stamp Cargo version and edition
+      - name: Stamp manifests and match egui and cpal
         shell: bash
         env:
-          TZ: Asia/Beirut
-        run: bash ./scripts/sync-cargo.sh
-      - name: Match egui to nice-plug-egui
-        shell: bash
-        run: bash ./scripts/sync-egui.sh
-      - name: Compile
-        shell: bash
+          PLATE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          case "${{ runner.os }}" in
-            Linux)
-              cargo test --release
-              cargo xtask bundle plate_reverb --release
-              ;;
-            macOS)
-              rustup target add x86_64-apple-darwin aarch64-apple-darwin
-              cargo xtask bundle-universal plate_reverb --release
-              ;;
-            *)
-              cargo xtask bundle plate_reverb --release
-              ;;
-          esac
+          rustc scripts/sync.rs --out-dir target
+          ./target/sync
+      - name: Test
+        if: runner.os == 'Linux'
+        run: cargo test --release
+      - name: macOS targets
+        if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: Build
+        run: cargo xtask dist
       - name: Upload
         uses: actions/upload-artifact@main
         with:
-          name: PlateReverb-VST3-${{ runner.os }}
-          path: target/bundled/*.vst3
+          name: PlateReverb-${{ runner.os }}
+          path: target/dist/*.zip
 
   release:
     needs: [version, build]
@@ -79,14 +71,7 @@ jobs:
         uses: actions/download-artifact@main
         with:
           path: artifacts
-      - name: Package
-        run: |
-          cd artifacts
-          for d in */; do
-            d=${d%/}
-            (cd "$d" && zip -qr "../$d.zip" .)
-          done
-          ls -la
+          merge-multiple: true
       - name: Create release
         uses: softprops/action-gh-release@master
         with:

@@ -1,8 +1,10 @@
 [package]
 name = "xtask"
-version = "0.1.0"
-edition = "2024"
+version = "YYYY.M.D+HHMM"
+edition = "YYYY"
 publish = false
 
 [dependencies]
 nice-plug-xtask = "*"
+anyhow = "*"
+zip = { version = "*", default-features = false, features = ["deflate"] }

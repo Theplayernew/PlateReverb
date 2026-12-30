@@ -15,16 +15,80 @@ use egui::{
 };
 use nice_plug_egui::{create_egui_editor, EguiEditor, EguiNiceSettings, Frame, NiceEguiApp, RepaintNotifier};
 use std::f32::consts::PI;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-// A hardware faceplate: pale enamel panel, black knobs, dark display windows.
-const BG: Color32 = Color32::from_rgb(0xbc, 0xbf, 0xb4); // faceplate
-const PANEL: Color32 = Color32::from_rgb(0xd3, 0xd5, 0xcb); // buttons and fields
-const RULE: Color32 = Color32::from_rgb(0x85, 0x89, 0x7e);
-const INK: Color32 = Color32::from_rgb(0x1d, 0x1f, 0x1c);
-const INK_SOFT: Color32 = Color32::from_rgb(0x46, 0x49, 0x42);
+// A hardware faceplate: enamel panel, black knobs, dark display windows.
+struct Palette {
+    bg: Color32,    // faceplate
+    panel: Color32, // buttons and fields
+    field: Color32,
+    rule: Color32,
+    ink: Color32,
+    ink_soft: Color32,
+    knob: Color32,
+    knob_hot: Color32,
+    knob_cap: Color32,
+}
+
+const fn rgb(c: u32) -> Color32 {
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+const DARK_PALETTE: Palette = Palette {
+    bg: rgb(0x2a2b28),
+    panel: rgb(0x363833),
+    field: rgb(0x1e1f1d),
+    rule: rgb(0x5c5f56),
+    ink: rgb(0xe2dfd3),
+    ink_soft: rgb(0xaaa89d),
+    knob: rgb(0x0e0f0e),
+    knob_hot: rgb(0x4a4d45),
+    knob_cap: rgb(0x1d1f1c),
+};
+
+const LIGHT_PALETTE: Palette = Palette {
+    bg: rgb(0xbcbfb4),
+    panel: rgb(0xd3d5cb),
+    field: rgb(0xe4e6de),
+    rule: rgb(0x85897e),
+    ink: rgb(0x1d1f1c),
+    ink_soft: rgb(0x464942),
+    knob: rgb(0x1d1f1c),
+    knob_hot: rgb(0x464942),
+    knob_cap: rgb(0x2c2f2b),
+};
+
+static DARK: AtomicBool = AtomicBool::new(true);
+
+fn pal() -> &'static Palette {
+    if DARK.load(Ordering::Relaxed) { &DARK_PALETTE } else { &LIGHT_PALETTE }
+}
+
+fn theme_file() -> Option<std::path::PathBuf> {
+    preset::config_dir().map(|d| d.join("theme"))
+}
+
+/// Dark unless the user chose light.
+fn load_theme() {
+    let light = theme_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|t| t.trim() == "light");
+    DARK.store(!light, Ordering::Relaxed);
+}
+
+fn toggle_theme(ctx: &egui::Context) {
+    let dark = !DARK.load(Ordering::Relaxed);
+    DARK.store(dark, Ordering::Relaxed);
+    if let Some(file) = theme_file() {
+        // not being able to remember the choice is harmless
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, if dark { "dark" } else { "light" });
+    }
+    setup_visuals(ctx);
+}
+
 const LAMP: Color32 = Color32::from_rgb(0xa8, 0x3a, 0x26);
 const VIZ_BG: Color32 = Color32::from_rgb(0x17, 0x1a, 0x19);
 const TRACE: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xe0);
@@ -72,6 +136,8 @@ struct UiState {
     preset_error: Option<String>,
     /// Active drag on the decay graph, with the time axis (step, ticks) it started on.
     drag: Option<(Grab, f32, usize)>,
+    /// A text field had the keyboard on the previous frame.
+    typing: bool,
 }
 
 impl UiState {
@@ -86,6 +152,7 @@ impl UiState {
         naming: None,
         preset_error: None,
         drag: None,
+        typing: false,
         }
     }
 }
@@ -112,6 +179,7 @@ impl NiceEguiApp for App {
         gui: GuiContext,
         _frame: &mut Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+        load_theme();
         setup_visuals(&ctx);
         self.gui = Some(gui);
         Ok(())
@@ -152,7 +220,7 @@ impl App {
         let scale = (screen.width() / canvas.width()).min(screen.height() / canvas.height());
         let offset = screen.min.to_vec2() + (screen.size() - canvas.size() * scale) * 0.5;
         let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("canvas"));
-        ui.painter().rect_filled(screen, 0.0, BG);
+        ui.painter().rect_filled(screen, 0.0, pal().bg);
         ui.ctx().set_transform_layer(layer, TSTransform::new(offset, scale));
         let mut canvas_ui = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(canvas));
         canvas_ui.set_clip_rect(canvas);
@@ -187,8 +255,8 @@ impl App {
                     }
                     let ui_top = ui;
                     let ui = &mut body;
-                    let presets = Rect::from_min_max(pos2(header.left() + 190.0, header.top()), pos2(header.right() - 380.0, header.bottom()));
-                    let meter = Rect::from_min_size(pos2(header.right() - 420.0, header.center().y - 8.0), vec2(150.0, 16.0));
+                    let presets = Rect::from_min_max(pos2(header.left() + 190.0, header.top()), pos2(header.right() - 460.0, header.bottom()));
+                    let meter = Rect::from_min_size(pos2(header.right() - 450.0, header.center().y - 8.0), vec2(150.0, 16.0));
                     decay_graph(ui, setter, viz, &*params, st, sr);
                     paint_meter(ui.painter(), meter, st.levels);
                     preset_bar(ui, setter, presets, params, st);
@@ -237,27 +305,57 @@ impl App {
                     update_button(&mut top, header, &st.updater);
         }
         resize_corner(ui, screen);
+
+        // Give the keyboard back to the DAW after a click or after typing, so its shortcuts work.
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        let clicked = ui.input(|i| i.pointer.any_released());
+        if !typing && (clicked || st.typing) {
+            release_keyboard();
+        }
+        st.typing = typing;
     }
 }
 
 fn setup_visuals(ctx: &egui::Context) {
-    let mut v = egui::Visuals::light();
-    v.panel_fill = BG;
-    v.window_fill = PANEL;
-    v.override_text_color = Some(INK);
-    v.extreme_bg_color = Color32::from_rgb(0xe4, 0xe6, 0xde);
+    let dark = DARK.load(Ordering::Relaxed);
+    let (theme, mut v) = if dark {
+        (egui::Theme::Dark, egui::Visuals::dark())
+    } else {
+        (egui::Theme::Light, egui::Visuals::light())
+    };
+    v.panel_fill = pal().bg;
+    v.window_fill = pal().panel;
+    v.override_text_color = Some(pal().ink);
+    v.extreme_bg_color = pal().field;
     v.selection.bg_fill = SIGNAL.gamma_multiply(0.6);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
         w.corner_radius = 2.0.into();
-        w.bg_fill = PANEL;
-        w.weak_bg_fill = PANEL;
-        w.bg_stroke = Stroke::new(1.0, RULE);
+        w.bg_fill = pal().panel;
+        w.weak_bg_fill = pal().panel;
+        w.bg_stroke = Stroke::new(1.0, pal().rule);
     }
     v.widgets.hovered.weak_bg_fill = v.extreme_bg_color;
     v.widgets.hovered.bg_fill = v.extreme_bg_color;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, RULE);
-    ctx.set_theme(egui::Theme::Light);
-    ctx.set_visuals_of(egui::Theme::Light, v);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal().rule);
+    ctx.set_theme(theme);
+    ctx.set_visuals_of(theme, v);
+}
+
+/// Windows delivers keys to the focused window only, so ignoring them is not enough: move the
+/// focus from the editor to the host's window. Other systems pass ignored keys on.
+fn release_keyboard() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
+        // SAFETY: plain Win32 calls on the GUI thread; a null handle is checked.
+        unsafe {
+            let focused = GetFocus();
+            if !focused.is_null() {
+                SetFocus(GetAncestor(focused, GA_ROOT));
+            }
+        }
+    }
 }
 
 /// Drag handle in the bottom-right corner. The resize goes through the host.
@@ -321,7 +419,7 @@ fn power_button(ui: &mut egui::Ui, r: Rect, params: &PlateParams) {
     }
     let c = area.center();
     let p = ui.painter();
-    p.circle_filled(c, 15.0, if resp.hovered() { INK_SOFT } else { INK });
+    p.circle_filled(c, 15.0, if resp.hovered() { pal().knob_hot } else { pal().knob });
     let col = if on { Color32::from_rgb(0xf0, 0x6a, 0x4b) } else { VIZ_MUTED };
     let arc: Vec<Pos2> = (0..=32)
         .map(|i| {
@@ -470,7 +568,7 @@ fn preset_bar(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePa
 }
 
 fn paint_header(ui: &egui::Ui, r: Rect) {
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Plate Reverb", font(23.0), INK);
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Plate Reverb", font(23.0), pal().ink);
 }
 
 fn update_button(ui: &mut egui::Ui, r: Rect, updater: &Updater) {
@@ -482,7 +580,7 @@ fn update_button(ui: &mut egui::Ui, r: Rect, updater: &Updater) {
         Status::UpToDate => ("Up to date".to_string(), true),
         Status::Available(rel) => (format!("Install {}", rel.tag), true),
         Status::Installing => ("Installing…".to_string(), false),
-        Status::Installed => ("Installed: restart your DAW".to_string(), false),
+        Status::Installed => ("Installed: restart to use it".to_string(), false),
         Status::Failed(_) => ("Failed: open downloads".to_string(), true),
     };
     let mut resp = child.add_enabled(enabled, egui::Button::new(label));
@@ -496,14 +594,18 @@ fn update_button(ui: &mut egui::Ui, r: Rect, updater: &Updater) {
             _ => updater.check(),
         }
     }
-    child.label(egui::RichText::new(crate::update::CURRENT.unwrap_or("dev build")).color(INK_SOFT).size(11.0));
+    child.label(egui::RichText::new(crate::update::CURRENT.unwrap_or("dev build")).color(pal().ink_soft).size(11.0));
+    let other = if DARK.load(Ordering::Relaxed) { "Light" } else { "Dark" };
+    if child.button(other).clicked() {
+        toggle_theme(child.ctx());
+    }
 }
 
 /// Stereo output level meter: two horizontal bars.
 fn paint_meter(p: &egui::Painter, r: Rect, levels: [f32; 2]) {
     const RANGE_DB: f32 = 48.0;
     let h = (r.height() - 2.0) * 0.5;
-    p.text(pos2(r.left() - 8.0, r.center().y), Align2::RIGHT_CENTER, "Out", font(11.0), INK_SOFT);
+    p.text(pos2(r.left() - 8.0, r.center().y), Align2::RIGHT_CENTER, "Out", font(11.0), pal().ink_soft);
     for (ch, level) in levels.into_iter().enumerate() {
         let lit = (1.0 + 20.0 * level.max(1e-6).log10() / RANGE_DB).clamp(0.0, 1.0);
         let bar = Rect::from_min_size(pos2(r.left(), r.top() + ch as f32 * (h + 2.0)), vec2(r.width(), h));
@@ -538,7 +640,7 @@ fn damping_for(target: f64, rt: f64, sr: f64) -> f32 {
 /// The frame both displays share.
 fn display_frame(p: &egui::Painter, r: Rect) {
     p.rect_filled(r, 3.0, VIZ_BG);
-    p.rect_stroke(r.shrink(0.5), 3.0, Stroke::new(1.0, INK), StrokeKind::Inside);
+    p.rect_stroke(r.shrink(0.5), 3.0, Stroke::new(1.0, pal().knob), StrokeKind::Inside);
 }
 
 /// A draggable numbered node, drawn the same way on both displays.
@@ -809,7 +911,7 @@ fn band_strip(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePa
         eq::BandKind::Peak => "peak",
         eq::BandKind::HighShelf => "high shelf",
     };
-    child.label(egui::RichText::new(format!("Band {}, {}", selected + 1, kind)).color(INK).size(12.0));
+    child.label(egui::RichText::new(format!("Band {}, {}", selected + 1, kind)).color(pal().ink).size(12.0));
 
     let mut f = b.freq.value();
     let f_speed = (f * 0.01).max(0.5);
@@ -841,10 +943,10 @@ fn band_strip(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePa
 fn knob_panel(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, title: &str, knobs: &[(&FloatParam, &str)]) {
     // a printed section heading with a rule running to the edge
     let p = ui.painter();
-    let heading = p.text(pos2(r.left() + 4.0, r.top() + 9.0), Align2::LEFT_CENTER, title, font(14.0), INK);
+    let heading = p.text(pos2(r.left() + 4.0, r.top() + 9.0), Align2::LEFT_CENTER, title, font(14.0), pal().ink);
     p.line_segment(
         [pos2(heading.right() + 10.0, r.top() + 10.0), pos2(r.right() - 4.0, r.top() + 10.0)],
-        Stroke::new(1.0, RULE),
+        Stroke::new(1.0, pal().rule),
     );
     let inner = Rect::from_min_max(pos2(r.left(), r.top() + 26.0), pos2(r.right(), r.bottom() - 4.0));
     let w = inner.width() / knobs.len() as f32;
@@ -891,10 +993,10 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, cell: Rect,
 
     // drawing
     let p = ui.painter();
-    p.text(label_r.center(), Align2::CENTER_CENTER, label, font(12.0), INK_SOFT);
+    p.text(label_r.center(), Align2::CENTER_CENTER, label, font(12.0), pal().ink_soft);
     let pos = param.unmodulated_normalized_value();
     let value = param.normalized_value_to_string(pos, true);
-    p.text(value_r.center(), Align2::CENTER_CENTER, value, font(12.0), INK);
+    p.text(value_r.center(), Align2::CENTER_CENTER, value, font(12.0), pal().ink);
 
     let c = area.center();
     let r = d * 0.5 - 2.0;
@@ -905,11 +1007,12 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, cell: Rect,
     for i in 0..=10 {
         let a = a0 + i as f32 / 10.0 * (a1 - a0);
         let long = if i % 5 == 0 { 0.0 } else { 2.0 };
-        p.line_segment([pt(a, r * 0.84), pt(a, r - long)], Stroke::new(1.0, INK_SOFT));
+        p.line_segment([pt(a, r * 0.84), pt(a, r - long)], Stroke::new(1.0, pal().ink_soft));
     }
     let hot = resp.hovered() || resp.dragged();
-    p.circle_filled(c, r * 0.74, if hot { INK_SOFT } else { INK });
-    p.circle_filled(c, r * 0.56, Color32::from_rgb(0x2c, 0x2f, 0x2b));
+    p.circle_filled(c, r * 0.74, if hot { pal().knob_hot } else { pal().knob });
+    p.circle_stroke(c, r * 0.74, Stroke::new(1.0, pal().rule));
+    p.circle_filled(c, r * 0.56, pal().knob_cap);
     p.line_segment([pt(ang, r * 0.22), pt(ang, r * 0.70)], Stroke::new(2.5, TRACE));
 }
 
