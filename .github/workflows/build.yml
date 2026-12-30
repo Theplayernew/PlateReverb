@@ -62,7 +62,14 @@ jobs:
               rm -f asiosdk.zip
               header=$(find "$(cygpath -u "$RUNNER_TEMP")/asio" -path '*/common/asio.h' | head -n1)
               test -n "$header"
-              echo "CPAL_ASIO_DIR=$(cygpath -w "${header%/common/asio.h}")" >> "$GITHUB_ENV"
+              asio_root=$(cygpath -w "${header%/common/asio.h}")
+              {
+                echo "CPAL_ASIO_DIR=$asio_root"
+                echo "ASIO_SDK_ROOT=$asio_root"
+                echo "CFLAGS=/I\"$asio_root\""
+                echo "CXXFLAGS=/I\"$asio_root\""
+                echo "CL=/I\"$asio_root\""
+              } >> "$GITHUB_ENV"
               ;;
           esac
       - name: Build
