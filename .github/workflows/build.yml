@@ -55,22 +55,20 @@ jobs:
               rustup target add x86_64-apple-darwin aarch64-apple-darwin
               ;;
             Windows)
-              # asio-sys fails to unpack the SDK itself on this runner, so do it here
-              curl -fsSL https://www.steinberg.net/asiosdk -o asiosdk.zip
-              mkdir -p "$RUNNER_TEMP/asio"
-              powershell.exe -NoProfile -Command "Expand-Archive -Path 'asiosdk.zip' -DestinationPath '$(cygpath -w "$RUNNER_TEMP/asio")' -Force"
-              rm -f asiosdk.zip
-              header=$(find "$(cygpath -u "$RUNNER_TEMP")/asio" -path '*/common/asio.h' | head -n1)
-              test -n "$header"
-              asio_root=$(cygpath -w "${header%/common/asio.h}")
-              {
-                echo "CPAL_ASIO_DIR=$asio_root"
-                echo "ASIO_SDK_ROOT=$asio_root"
-                echo "CFLAGS=/I\"$asio_root\""
-                echo "CXXFLAGS=/I\"$asio_root\""
-                echo "CL=/I\"$asio_root\""
-              } >> "$GITHUB_ENV"
-              ;;
+           # asio-sys fails to unpack the SDK itself on this runner, so do it here
+           curl -fsSL https://www.steinberg.net/asiosdk -o asiosdk.zip
+           mkdir -p "$RUNNER_TEMP/asio"
+           powershell.exe -NoProfile -Command "Expand-Archive -Path 'asiosdk.zip' -DestinationPath '$(cygpath -w "$RUNNER_TEMP/asio")' -Force"
+           rm -f asiosdk.zip
+           header=$(find "$(cygpath -u "$RUNNER_TEMP")/asio" -path '*/common/asio.h' | head -n1)
+           test -n "$header"
+           asio_root=$(cygpath -w "${header%/common/asio.h}")
+           {
+             echo "CPAL_ASIO_DIR=$asio_root"
+             echo "ASIO_SDK_ROOT=$asio_root"
+             echo "BINDGEN_EXTRA_CLANG_ARGS=-I\"$asio_root\" -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+           } >> "$GITHUB_ENV"
+           ;;
           esac
       - name: Build
         run: cargo xtask dist
