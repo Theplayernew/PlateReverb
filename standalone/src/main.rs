@@ -2,11 +2,13 @@
 //! any argument is passed straight to the wrapper (see `--help`).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(any(windows, target_os = "macos"))]
 use cpal::traits::{DeviceTrait, HostTrait};
 use nice_plug::prelude::{nice_export_standalone, nice_export_standalone_with_args};
 use plate_reverb::PlateReverb;
 
 /// Arguments that select `backend` with its default input, if it has one.
+#[cfg(any(windows, target_os = "macos"))]
 fn with_default_input(host: cpal::HostId, backend: &str) -> Option<Vec<String>> {
     let device = cpal::host_from_id(host).ok()?.default_input_device()?;
     let name = device.description().ok()?.name().to_string();

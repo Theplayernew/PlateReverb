@@ -34,12 +34,6 @@ jobs:
       - uses: actions/checkout@main
       - name: Rust toolchain
         run: rustup update stable --no-self-update
-      - name: Linux deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libwayland-dev pkg-config libgl-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-icccm4-dev \
-            libxcb-dri2-0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcursor-dev libxkbcommon-x11-dev
       - name: Stamp manifests and match egui and cpal
         shell: bash
         env:
@@ -47,12 +41,20 @@ jobs:
         run: |
           rustc scripts/sync.rs --out-dir target
           ./target/sync
-      - name: Test
-        if: runner.os == 'Linux'
-        run: cargo test --release
-      - name: macOS targets
-        if: runner.os == 'macOS'
-        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: OS-specific setup
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get update
+              sudo apt-get install -y libasound2-dev libjack-jackd2-dev libwayland-dev pkg-config libgl-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-icccm4-dev \
+                libxcb-dri2-0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcursor-dev libxkbcommon-x11-dev
+              cargo test --release
+              ;;
+            macOS)
+              rustup target add x86_64-apple-darwin aarch64-apple-darwin
+              ;;
+          esac
       - name: Build
         run: cargo xtask dist
       - name: Upload
