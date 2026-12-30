@@ -123,6 +123,10 @@ pub struct PlateParams {
     #[id = "mix"]
     pub mix: FloatParam,
 
+    /// The reverb's own switch; off leaves only the dry signal.
+    #[persist = "reverb_on"]
+    pub reverb_on: Arc<AtomicBool>,
+
     /// Saved with the project. Not a host parameter, so the checkbox never waits on the host.
     #[persist = "eq_on"]
     pub eq_on: Arc<AtomicBool>,
@@ -180,6 +184,7 @@ impl Default for PlateParams {
             highcut: hz("High Cut", 10000.0, 1000.0, 20000.0, 0.4),
             width: pct("Width", 1.0),
             mix: pct("Mix", 0.3),
+            reverb_on: Arc::new(AtomicBool::new(true)),
             eq_on: Arc::new(AtomicBool::new(true)),
             eq_bands: std::array::from_fn(BandParamSet::new),
         }
@@ -220,7 +225,7 @@ impl PlateReverb {
             low_cut_hz: p.lowcut.value() as f64,
             high_cut_hz: p.highcut.value() as f64,
             width: p.width.value() as f64,
-            mix: p.mix.value() as f64,
+            mix: if p.reverb_on.load(Ordering::Relaxed) { p.mix.value() as f64 } else { 0.0 },
             eq_on: p.eq_on.load(Ordering::Relaxed),
             eq: std::array::from_fn(|i| p.eq_bands[i].band()),
         }

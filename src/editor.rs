@@ -9,6 +9,7 @@ use nice_plug::context::gui::GuiContext;
 use nice_plug::editor::dpi::{LogicalSize, PhysicalSize, Size};
 use nice_plug::editor::ResizeHint;
 use nice_plug::prelude::*;
+use nice_plug::params::internals::ParamPtr;
 use egui::{
     self, emath::TSTransform, epaint::{shape_transform::adjust_colors, StrokeKind}, pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape,
     Stroke,
@@ -123,10 +124,48 @@ pub struct App {
     st: UiState,
 }
 
+/// A one-shot edit whose host gesture is still open.
+struct Held(ParamPtr, Instant);
+// SAFETY: the pointer targets `PlateParams`, which the editor keeps alive, and is only used on the GUI thread.
+unsafe impl Send for Held {}
+unsafe impl Sync for Held {}
+
+/// Cubase drops an edit that begins and ends before it has taken the value, so the gesture stays
+/// open for a moment. `release` ends it.
+fn edit(setter: &ParamSetter, held: &mut Vec<Held>, p: &FloatParam, normalized: f32) {
+    let ptr = p.as_ptr();
+    // SAFETY: `ptr` comes from a live parameter, and values are stored atomically.
+    unsafe {
+        match held.iter_mut().find(|h| h.0 == ptr) {
+            Some(h) => h.1 = Instant::now(),
+            None => {
+                setter.raw_context.raw_begin_set_parameter(ptr);
+                held.push(Held(ptr, Instant::now()));
+            }
+        }
+        setter.raw_context.raw_set_parameter_normalized(ptr, normalized);
+        ptr._internal_set_normalized_value(normalized);
+    }
+}
+
+fn release(setter: &ParamSetter, held: &mut Vec<Held>, all: bool) {
+    held.retain(|h| {
+        let done = all || h.1.elapsed().as_millis() >= 300;
+        if done {
+            // SAFETY: see `Held`.
+            unsafe { setter.raw_context.raw_end_set_parameter(h.0) };
+        }
+        !done
+    });
+}
+
 struct UiState {
+    held: Vec<Held>,
     wet: Analyzer,
     input: Analyzer,
     selected: usize,
+    /// Selected node on the reverb graph.
+    node: usize,
     last_frame: Instant,
     updater: Updater,
     /// Output meter levels (linear), with a falling ballistic.
@@ -143,9 +182,11 @@ struct UiState {
 impl UiState {
     fn new() -> Self {
         UiState {
+        held: Vec::new(),
         wet: Analyzer::new(),
         input: Analyzer::new(),
         selected: 1,
+        node: 1,
         last_frame: Instant::now(),
         updater: Updater::default(),
         levels: [0.0; 2],
@@ -186,6 +227,9 @@ impl NiceEguiApp for App {
     }
 
     fn editor_closed(&mut self) {
+        if let Some(gui) = &self.gui {
+            release(&gui.param_setter(), &mut self.st.held, true);
+        }
         self.gui = None;
     }
 
@@ -199,6 +243,8 @@ impl App {
         let Some(gui) = self.gui.clone() else { return };
         let setter = &gui.param_setter();
         let App { params, shared, st, .. } = self;
+        // a new press ends earlier gestures first, so they never overlap a drag
+        release(setter, &mut st.held, ui.input(|i| i.pointer.any_pressed()));
         let now = Instant::now();
         let dt = now.duration_since(st.last_frame).as_secs_f32().clamp(0.001, 0.25);
         st.last_frame = now;
@@ -231,7 +277,9 @@ impl App {
                     take_top(&mut r, 6.0);
                     // left: displays and EQ; right: knobs
                     let (mut left, mut right) = split_h(r, 0.61, 10.0);
-                    let viz = take_top(&mut left, 210.0);
+                    let viz = take_top(&mut left, 178.0);
+                    take_top(&mut left, 6.0);
+                    let viz_strip = take_top(&mut left, 26.0);
                     take_top(&mut left, 8.0);
                     let strip_h = 26.0;
                     let graph_h = left.height() - strip_h - 6.0;
@@ -258,14 +306,16 @@ impl App {
                     let presets = Rect::from_min_max(pos2(header.left() + 190.0, header.top()), pos2(header.right() - 460.0, header.bottom()));
                     let meter = Rect::from_min_size(pos2(header.right() - 450.0, header.center().y - 8.0), vec2(150.0, 16.0));
                     decay_graph(ui, setter, viz, &*params, st, sr);
+                    reverb_strip(ui, setter, viz_strip, &*params, st);
                     paint_meter(ui.painter(), meter, st.levels);
                     preset_bar(ui, setter, presets, params, st);
                     eq_graph(ui, setter, graph, &*params, st, sr);
-                    band_strip(ui, setter, strip, &*params, st.selected);
+                    band_strip(ui, setter, strip, &*params, st);
 
                     knob_panel(
                         ui,
                         setter,
+                        &mut st.held,
                         row0,
                         "Space",
                         &[(&params.predelay, "Pre-delay"), (&params.time, "Time"), (&params.mix, "Mix")],
@@ -273,6 +323,7 @@ impl App {
                     knob_panel(
                         ui,
                         setter,
+                        &mut st.held,
                         row1,
                         "Character",
                         &[
@@ -285,6 +336,7 @@ impl App {
                     knob_panel(
                         ui,
                         setter,
+                        &mut st.held,
                         row2,
                         "Tone",
                         &[
@@ -556,7 +608,7 @@ fn preset_bar(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePa
     if let Some(name) = chosen {
         match preset::load(&name) {
             Ok(values) => {
-                preset::apply(&values, params, setter);
+                preset::apply(&values, params, |p, v| edit(setter, &mut st.held, p, v));
                 if let Ok(mut n) = params.preset_name.write() {
                     *n = name;
                 }
@@ -735,20 +787,28 @@ fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateP
             setter.end_set_parameter(param);
         }
         if resp.double_clicked() {
-            setter.begin_set_parameter(param);
-            setter.set_parameter_normalized(param, param.default_normalized_value());
-            setter.end_set_parameter(param);
+            edit(setter, &mut st.held, param, param.default_normalized_value());
+        }
+        if resp.hovered() {
+            let scroll = wheel(ui);
+            if scroll != 0.0 {
+                let v = (param.unmodulated_normalized_value() + scroll * 0.02).clamp(0.0, 1.0);
+                edit(setter, &mut st.held, param, v);
+            }
+        }
+        if resp.clicked() || resp.drag_started() {
+            st.node = i;
         }
         let resp = resp.on_hover_text(match grab {
-            Grab::PreDelay => "Pre-delay: drag sideways, double-click to reset",
-            Grab::Time => "Reverb time: drag sideways, double-click to reset",
-            Grab::Damping => "Damping: drag sideways, double-click to reset",
+            Grab::PreDelay => "Pre-delay: drag sideways or scroll, double-click to reset",
+            Grab::Time => "Reverb time: drag sideways or scroll, double-click to reset",
+            Grab::Damping => "Damping: drag sideways or scroll, double-click to reset",
         });
-        paint_node(&p, c, i + 1, held, resp.hovered(), SIGNAL);
+        paint_node(&p, c, i + 1, held || st.node == i, resp.hovered(), SIGNAL);
     }
 
     let top = r.top() + 16.0;
-    p.text(pos2(plot.left() + 4.0, top), Align2::LEFT_CENTER, "Decay", font(11.0), TRACE);
+    p.text(pos2(plot.left() + 4.0, top), Align2::LEFT_CENTER, "Reverb", font(11.0), TRACE);
     p.text(pos2(plot.left() + 50.0, top), Align2::LEFT_CENTER, "8 kHz", font(11.0), SIGNAL);
     let readout = format!("Pre-delay {:.1} ms     Time {rt:.2} s", pd * 1000.0);
     p.text(pos2(r.right() - 12.0, top), Align2::RIGHT_CENTER, readout, font(11.0), TRACE);
@@ -782,10 +842,8 @@ impl Axes {
     }
 }
 
-fn set_f(setter: &ParamSetter, p: &FloatParam, v: f32) {
-    setter.begin_set_parameter(p);
-    setter.set_parameter(p, v);
-    setter.end_set_parameter(p);
+fn set_f(setter: &ParamSetter, held: &mut Vec<Held>, p: &FloatParam, v: f32) {
+    edit(setter, held, p, p.preview_normalized(v));
 }
 
 fn eq_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams, st: &mut UiState, sr: f32) {
@@ -855,11 +913,12 @@ fn eq_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePara
         if resp.drag_started() || resp.clicked() {
             st.selected = i;
         }
-        if resp.drag_started() {
+        let left = egui::PointerButton::Primary;
+        if resp.drag_started_by(left) {
             setter.begin_set_parameter(&b.freq);
             setter.begin_set_parameter(&b.gain);
         }
-        if resp.dragged() {
+        if resp.dragged_by(left) {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let f = ax.f_of(pos.x).clamp(FREQ_MIN as f32, FREQ_MAX as f32);
                 let g = ax.db_of_y(pos.y).clamp(-GAIN_RANGE_DB as f32, GAIN_RANGE_DB as f32);
@@ -867,40 +926,67 @@ fn eq_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePara
                 setter.set_parameter(&b.gain, (g * 10.0).round() / 10.0);
             }
         }
-        if resp.drag_stopped() {
+        if resp.dragged_by(egui::PointerButton::Secondary) {
+            st.selected = i;
+            let q = b.q.value() * (-resp.drag_delta().y * 0.02).exp();
+            set_f(setter, &mut st.held, &b.q, q.clamp(eq::Q_MIN as f32, eq::Q_MAX as f32));
+        }
+        if resp.drag_stopped_by(left) {
             setter.end_set_parameter(&b.freq);
             setter.end_set_parameter(&b.gain);
         }
         if resp.double_clicked() {
-            set_f(setter, &b.gain, 0.0);
+            set_f(setter, &mut st.held, &b.gain, 0.0);
         }
         if resp.hovered() {
             let scroll = wheel(ui);
             if scroll != 0.0 {
                 st.selected = i;
                 let q = (b.q.value() * (scroll * 0.2).exp()).clamp(eq::Q_MIN as f32, eq::Q_MAX as f32);
-                set_f(setter, &b.q, q);
+                set_f(setter, &mut st.held, &b.q, q);
             }
         }
 
         let sel = st.selected == i;
         let col = if eq_on { SIGNAL } else { VIZ_MUTED };
-        let resp = resp.on_hover_text("Drag to set, scroll for Q, double-click to reset gain");
+        let resp = resp.on_hover_text("Drag to set, right-drag or scroll for Q, double-click to reset gain");
         paint_node(ui.painter(), c, i + 1, sel, resp.hovered(), col);
     }
 
     // legend
     let p = ui.painter();
-    p.text(pos2(plot.left() + 4.0, plot.top() + 4.0), Align2::LEFT_TOP, "Reverb", font(11.0), SIGNAL);
+    p.text(pos2(plot.left() + 4.0, plot.top() + 4.0), Align2::LEFT_TOP, "EQ", font(11.0), SIGNAL);
     p.text(pos2(plot.left() + 56.0, plot.top() + 4.0), Align2::LEFT_TOP, "Input", font(10.0), TRACE.gamma_multiply(0.6));
 }
 
-fn band_strip(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams, selected: usize) {
+fn reverb_strip(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams, st: &mut UiState) {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.spacing_mut().item_spacing.x = 10.0;
+
+    let mut on = params.reverb_on.load(Ordering::Relaxed);
+    if child.checkbox(&mut on, "Reverb").changed() {
+        params.reverb_on.store(on, Ordering::Relaxed);
+    }
+    child.separator();
+    let name = ["pre-delay", "time", "damping"][st.node];
+    child.label(egui::RichText::new(format!("Node {}, {name}", st.node + 1)).color(pal().ink).size(12.0));
+
+    for (p, speed, suffix, decimals) in [(&params.predelay, 0.5, " ms", 1), (&params.time, 0.02, " s", 2), (&params.damping, 40.0, " Hz", 0)] {
+        let mut v = p.value();
+        let range = p.preview_plain(0.0)..=p.preview_plain(1.0);
+        if child.add(egui::DragValue::new(&mut v).range(range).speed(speed).suffix(suffix).max_decimals(decimals)).changed() {
+            set_f(setter, &mut st.held, p, v);
+        }
+    }
+}
+
+fn band_strip(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams, st: &mut UiState) {
+    let selected = st.selected;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.spacing_mut().item_spacing.x = 10.0;
 
     let mut on = params.eq_on.load(Ordering::Relaxed);
-    if child.checkbox(&mut on, "Reverb EQ").changed() {
+    if child.checkbox(&mut on, "EQ").changed() {
         params.eq_on.store(on, Ordering::Relaxed);
     }
     child.separator();
@@ -919,28 +1005,28 @@ fn band_strip(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlatePa
         .add(egui::DragValue::new(&mut f).range(FREQ_MIN as f32..=FREQ_MAX as f32).speed(f_speed).suffix(" Hz").max_decimals(0))
         .changed()
     {
-        set_f(setter, &b.freq, f);
+        set_f(setter, &mut st.held, &b.freq, f);
     }
     let mut g = b.gain.value();
     if child
         .add(egui::DragValue::new(&mut g).range(-GAIN_RANGE_DB as f32..=GAIN_RANGE_DB as f32).speed(0.1).suffix(" dB").max_decimals(1))
         .changed()
     {
-        set_f(setter, &b.gain, g);
+        set_f(setter, &mut st.held, &b.gain, g);
     }
     let mut q = b.q.value();
     if child
         .add(egui::DragValue::new(&mut q).range(eq::Q_MIN as f32..=eq::Q_MAX as f32).speed(0.02).prefix("Q ").max_decimals(2))
         .changed()
     {
-        set_f(setter, &b.q, q);
+        set_f(setter, &mut st.held, &b.q, q);
     }
 }
 
 // ---------------------------------------------------------------------------------------------
 // knobs
 
-fn knob_panel(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, title: &str, knobs: &[(&FloatParam, &str)]) {
+fn knob_panel(ui: &mut egui::Ui, setter: &ParamSetter, held: &mut Vec<Held>, r: Rect, title: &str, knobs: &[(&FloatParam, &str)]) {
     // a printed section heading with a rule running to the edge
     let p = ui.painter();
     let heading = p.text(pos2(r.left() + 4.0, r.top() + 9.0), Align2::LEFT_CENTER, title, font(14.0), pal().ink);
@@ -952,11 +1038,11 @@ fn knob_panel(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, title: &str, kno
     let w = inner.width() / knobs.len() as f32;
     for (i, (param, label)) in knobs.iter().enumerate() {
         let cell = Rect::from_min_size(pos2(inner.left() + w * i as f32, inner.top()), vec2(w, inner.height()));
-        knob(ui, setter, *param, cell, label);
+        knob(ui, setter, held, *param, cell, label);
     }
 }
 
-fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, cell: Rect, label: &str) {
+fn knob(ui: &mut egui::Ui, setter: &ParamSetter, held: &mut Vec<Held>, param: &FloatParam, cell: Rect, label: &str) {
     let label_r = Rect::from_min_size(cell.min, vec2(cell.width(), 14.0));
     let value_r = Rect::from_min_max(pos2(cell.left(), cell.bottom() - 16.0), cell.max);
     let knob_r = Rect::from_min_max(pos2(cell.left(), label_r.bottom() + 2.0), pos2(cell.right(), value_r.top()));
@@ -977,17 +1063,13 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, cell: Rect,
         setter.end_set_parameter(param);
     }
     if resp.double_clicked() {
-        setter.begin_set_parameter(param);
-        setter.set_parameter_normalized(param, param.default_normalized_value());
-        setter.end_set_parameter(param);
+        edit(setter, held, param, param.default_normalized_value());
     }
     if resp.hovered() {
         let scroll = wheel(ui);
         if scroll != 0.0 {
             let step = scroll * if fine { 0.002 } else { 0.02 };
-            setter.begin_set_parameter(param);
-            setter.set_parameter_normalized(param, (param.unmodulated_normalized_value() + step).clamp(0.0, 1.0));
-            setter.end_set_parameter(param);
+            edit(setter, held, param, (param.unmodulated_normalized_value() + step).clamp(0.0, 1.0));
         }
     }
 

@@ -53,16 +53,10 @@ pub fn capture(params: &PlateParams) -> Values {
     values
 }
 
-pub fn apply(values: &Values, params: &PlateParams, setter: &ParamSetter) {
+pub fn apply(values: &Values, params: &PlateParams, mut edit: impl FnMut(&FloatParam, f32)) {
     for (id, p) in floats(params) {
         let v = values.get(&id).map_or(p.default_normalized_value(), |v| p.preview_normalized(*v));
-        setter.begin_set_parameter(p);
-        setter.set_parameter_normalized(p, v);
-        setter.end_set_parameter(p);
-        // Hosts only echo edits back while they process audio, and Cubase stops processing idle
-        // plugins, so also store the value here.
-        // SAFETY: the pointer is valid while `params` lives and the value is stored atomically.
-        unsafe { p.as_ptr()._internal_set_normalized_value(v) };
+        edit(p, v);
     }
     params.eq_on.store(values.get(EQ_ON).map_or(true, |v| *v >= 0.5), Ordering::Relaxed);
 }

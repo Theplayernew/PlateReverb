@@ -5,16 +5,33 @@ use nice_plug::context::PluginApi;
 use nice_plug::params::internals::ParamPtr;
 use nice_plug::prelude::PluginState;
 
+static OPEN: std::sync::Mutex<Vec<(std::thread::ThreadId, ParamPtrKey)>> = std::sync::Mutex::new(Vec::new());
+type ParamPtrKey = String;
+/// Gestures this test thread has begun and not yet ended.
+fn open_gestures() -> usize {
+    OPEN.lock().unwrap().iter().filter(|g| g.0 == std::thread::current().id()).count()
+}
+
 struct Host;
 impl GuiContextInner for Host {
     fn plugin_api(&self) -> PluginApi {
         PluginApi::Vst3
     }
-    unsafe fn raw_begin_set_parameter(&self, _: ParamPtr) {}
+    unsafe fn raw_begin_set_parameter(&self, p: ParamPtr) {
+        let g = (std::thread::current().id(), format!("{p:?}"));
+        let mut open = OPEN.lock().unwrap();
+        assert!(!open.contains(&g), "gesture begun twice");
+        open.push(g);
+    }
     unsafe fn raw_set_parameter_normalized(&self, p: ParamPtr, v: f32) {
         unsafe { p._internal_set_normalized_value(v) };
     }
-    unsafe fn raw_end_set_parameter(&self, _: ParamPtr) {}
+    unsafe fn raw_end_set_parameter(&self, p: ParamPtr) {
+        let g = (std::thread::current().id(), format!("{p:?}"));
+        let mut open = OPEN.lock().unwrap();
+        let at = open.iter().position(|o| *o == g).expect("ended a gesture that was never begun");
+        open.remove(at);
+    }
     fn get_state(&self) -> PluginState {
         unimplemented!()
     }
@@ -226,7 +243,10 @@ fn eq_nodes_fields_and_switch() {
     ui.click(ui.at(egui::Id::unique(("eq_node", 2))));
     let mut fields: Vec<Pos2> =
         ui.nodes.iter().filter(|n| n.1 == egui::accesskit::Role::SpinButton).map(|n| n.2.center()).collect();
-    assert_eq!(fields.len(), 3);
+    assert_eq!(fields.len(), 6);
+    // the lower strip's three
+    fields.sort_by(|a, b| b.y.total_cmp(&a.y));
+    fields.truncate(3);
     fields.sort_by(|a, b| a.x.total_cmp(&b.x));
     let b = &params.eq_bands[2];
     for (field, p) in fields.into_iter().zip([&b.freq, &b.gain, &b.q]) {
@@ -235,7 +255,7 @@ fn eq_nodes_fields_and_switch() {
         assert!(p.value() > before, "{} field", p.name());
     }
 
-    let switch = ui.labelled("Reverb EQ");
+    let switch = ui.labelled("EQ");
     ui.click(switch);
     assert!(!params.eq_on.load(Ordering::Relaxed));
     ui.click(switch);
@@ -262,4 +282,59 @@ fn preset_buttons() {
     ui.click(ui.labelled("OK"));
     assert_eq!(name(), "User 1");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn right_drag_sets_q_only() {
+    let mut ui = Ui::new();
+    let params = ui.params.clone();
+    let b = &params.eq_bands[2];
+    let from = ui.at(egui::Id::unique(("eq_node", 2)));
+    let before = (b.freq.value(), b.gain.value(), b.q.value());
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    ui.frame(vec![egui::Event::PointerMoved(from)]);
+    ui.frame(vec![press(from, true)]);
+    for i in 1..=10 {
+        ui.frame(vec![egui::Event::PointerMoved(from - vec2(0.0, i as f32 * 5.0))]);
+    }
+    ui.frame(vec![press(from - vec2(0.0, 50.0), false)]);
+    assert!(b.q.value() > before.2 * 1.5, "Q {} -> {}", before.2, b.q.value());
+    assert_eq!((b.freq.value(), b.gain.value()), (before.0, before.1));
+}
+
+#[test]
+fn one_shot_edits_stay_open_then_end() {
+    let mut ui = Ui::new();
+    let params = ui.params.clone();
+    let node = ui.at(egui::Id::unique(("eq_node", 1)));
+    ui.scroll(node, 1.0);
+    assert_eq!(open_gestures(), 1, "Q gesture should still be open");
+    for _ in 0..30 {
+        ui.frame(vec![]);
+    }
+    // wall-clock timed
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    ui.frame(vec![]);
+    assert_eq!(open_gestures(), 0);
+    // a drag right after a one-shot edit must not nest gestures (the host asserts)
+    ui.scroll(node, 1.0);
+    ui.drag(node, vec2(10.0, -10.0));
+    assert!(params.eq_bands[1].gain.value() > 0.0);
+    assert_eq!(open_gestures(), 0);
+}
+
+#[test]
+fn reverb_switch() {
+    let mut ui = Ui::new();
+    let params = ui.params.clone();
+    let switch = ui.labelled("Reverb");
+    ui.click(switch);
+    assert!(!params.reverb_on.load(Ordering::Relaxed));
+    ui.click(switch);
+    assert!(params.reverb_on.load(Ordering::Relaxed));
 }
