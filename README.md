@@ -1,4 +1,4 @@
-# Plate Reverb
+# Plate Reverb [![Build](https://github.com/Theplayernew/PlateReverb/actions/workflows/build.yml/badge.svg)](https://github.com/Theplayernew/PlateReverb/actions/workflows/build.yml)
 
 A stereo plate reverb in Rust: VST3, or standalone.
 
