@@ -7,4 +7,7 @@ publish = false
 [dependencies]
 nice-plug-xtask = "*"
 anyhow = "*"
+backhand = { version = "*", default-features = false, features = ["gzip"] }
+md4 = "*"
+sha1 = "*"
 zip = { version = "*", default-features = false, features = ["deflate"] }

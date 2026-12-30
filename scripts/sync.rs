@@ -10,7 +10,13 @@
 use std::fs;
 use std::process::{Command, Stdio};
 
-const MANIFESTS: [&str; 4] = ["Cargo.toml", "xtask/Cargo.toml", "standalone/Cargo.toml", "setup/Cargo.toml"];
+const MANIFESTS: [&str; 5] = [
+    "Cargo.toml",
+    "xtask/Cargo.toml",
+    "standalone/Cargo.toml",
+    "setup/Cargo.toml",
+    "appimage/Cargo.toml",
+];
 
 fn output(program: &str, args: &[&str]) -> Result<String, String> {
     let out = Command::new(program)

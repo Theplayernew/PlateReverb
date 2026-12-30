@@ -123,7 +123,8 @@ fn check() -> Result<Status, String> {
 /// Every installed binary: the running one, plus whatever the setup recorded.
 fn targets() -> Result<Vec<PathBuf>, String> {
     let current = if STANDALONE.load(Ordering::Relaxed) {
-        std::env::current_exe().ok()
+        // inside an AppImage the executable is a temporary copy: update the AppImage itself
+        std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok())
     } else {
         process_path::get_dylib_path()
     };
@@ -157,8 +158,19 @@ fn targets() -> Result<Vec<PathBuf>, String> {
     Ok(unique)
 }
 
+fn download(release: &Release, asset: &str) -> Result<Vec<u8>, String> {
+    let url = format!("https://github.com/{REPO}/releases/download/{}/{asset}", release.tag);
+    let mut data = Vec::new();
+    get(&url)?.into_body().into_reader().read_to_end(&mut data).map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
 /// The new contents of `target`, taken from the release zip that holds its kind.
 fn fetch(release: &Release, target: &Path, cache: &mut HashMap<bool, Vec<u8>>) -> Result<Vec<u8>, String> {
+    if target.extension().is_some_and(|x| x.eq_ignore_ascii_case("appimage")) {
+        let arch = std::env::consts::ARCH;
+        return download(release, &format!("PlateReverb-Standalone-{arch}.AppImage"));
+    }
     let name = target.file_name().and_then(|n| n.to_str()).ok_or("bad install path")?;
     let parent = target.parent().ok_or("bad install path")?;
     let in_bundle = parent.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "Contents")
@@ -169,14 +181,7 @@ fn fetch(release: &Release, target: &Path, cache: &mut HashMap<bool, Vec<u8>>) -
     };
 
     if !cache.contains_key(&in_bundle) {
-        let url = format!(
-            "https://github.com/{REPO}/releases/download/{}/{}",
-            release.tag,
-            asset_name(in_bundle)
-        );
-        let mut zipped = Vec::new();
-        get(&url)?.into_body().into_reader().read_to_end(&mut zipped).map_err(|e| e.to_string())?;
-        cache.insert(in_bundle, zipped);
+        cache.insert(in_bundle, download(release, &asset_name(in_bundle))?);
     }
     let zipped = cache.get(&in_bundle).ok_or("download failed")?;
     let mut archive = zip::ZipArchive::new(Cursor::new(zipped)).map_err(|e| e.to_string())?;

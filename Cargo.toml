@@ -6,7 +6,7 @@ license = "GPL-3.0-or-later"
 description = "Dattorro plate reverb with a 5-band graphical reverb EQ and spectrum view"
 
 [workspace]
-members = ["xtask", "standalone"]
+members = ["xtask", "standalone", "appimage"]
 exclude = ["setup"]
 
 [lib]

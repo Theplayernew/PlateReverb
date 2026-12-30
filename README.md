@@ -11,6 +11,7 @@ From [Releases](https://github.com/Theplayernew/PlateReverb/releases/latest), ta
   - Windows: `C:\Program Files\Common Files\VST3`
   - macOS: `~/Library/Audio/Plug-Ins/VST3`
   - Linux: `~/.vst3`
+- `PlateReverb-Standalone-x86_64.AppImage` / `PlateReverb-Setup-x86_64.AppImage` (Linux): `chmod +x`, then run. No FUSE needed. Gear Lever can update them from the release's `.zsync` files.
 
 On macOS, run `xattr -cr` on it if it won't open.
 

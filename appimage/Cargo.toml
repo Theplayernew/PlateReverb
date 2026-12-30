@@ -1,0 +1,9 @@
+[package]
+name = "plate-reverb-appimage"
+version = "YYYY.M.D+HHMM"
+edition = "YYYY"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+backhand = { version = "*", default-features = false, features = ["gzip"] }
