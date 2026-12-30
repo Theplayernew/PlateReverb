@@ -54,6 +54,14 @@ jobs:
             macOS)
               rustup target add x86_64-apple-darwin aarch64-apple-darwin
               ;;
+            Windows)
+              # asio-sys fails to unpack the SDK itself on this runner, so do it here
+              curl -fsSL https://www.steinberg.net/asiosdk -o asiosdk.zip
+              unzip -q asiosdk.zip -d "$RUNNER_TEMP/asio"
+              header=$(find "$(cygpath -u "$RUNNER_TEMP")/asio" -path '*/common/asio.h' | head -n1)
+              test -n "$header"
+              echo "CPAL_ASIO_DIR=$(cygpath -w "${header%/common/asio.h}")" >> "$GITHUB_ENV"
+              ;;
           esac
       - name: Build
         run: cargo xtask dist
