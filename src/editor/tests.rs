@@ -338,3 +338,19 @@ fn reverb_switch() {
     ui.click(switch);
     assert!(params.reverb_on.load(Ordering::Relaxed));
 }
+
+#[test]
+fn decay_nodes_move_vertically_for_mix() {
+    let mut ui = Ui::new();
+    let params = ui.params.clone();
+    for i in 0..3 {
+        let id = egui::Id::unique(("decay_node", i));
+        let before = params.mix.value();
+        ui.drag(ui.at(id), vec2(0.0, -10.0));
+        assert!(params.mix.value() > before, "node {} up: {before} -> {}", i + 1, params.mix.value());
+        let before = params.mix.value();
+        ui.drag(ui.at(id), vec2(0.0, 15.0));
+        assert!(params.mix.value() < before, "node {} down", i + 1);
+        ui.double_click(ui.at(id));
+    }
+}

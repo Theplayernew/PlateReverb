@@ -88,11 +88,11 @@ mod imp {
         let menu = Menu::new();
         menu.append(&MenuItem::with_id("power", "Turn effect on / off", true, None)).ok()?;
         menu.append(&MenuItem::with_id("quit", "Quit", true, None)).ok()?;
-        MenuEvent::set_event_handler(Some(|e: MenuEvent| match e.id.0.as_str() {
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(|e: MenuEvent| match e.id.0.as_str() {
             "power" => standalone::toggle_power(),
             "quit" => quit(),
             _ => {}
-        }));
+        })));
         TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("Plate Reverb")

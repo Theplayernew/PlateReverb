@@ -729,11 +729,11 @@ fn gear_button(ui: &mut egui::Ui, open: bool) -> bool {
     let c = r.center();
     let col = if open || resp.hovered() { SIGNAL } else { pal().ink_soft };
     let p = ui.painter();
-    p.circle_stroke(c, 6.0, Stroke::new(3.0, col));
+    p.circle_stroke(c, 5.0, Stroke::new(3.0, col));
     for i in 0..8 {
         let a = i as f32 / 8.0 * 2.0 * PI;
         let dir = vec2(a.cos(), a.sin());
-        p.line_segment([c + dir * 6.5, c + dir * 10.0], Stroke::new(3.0, col));
+        p.line_segment([c + dir * 6.0, c + dir * 10.5], Stroke::new(3.5, col));
     }
     resp.clicked()
 }

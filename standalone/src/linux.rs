@@ -28,7 +28,11 @@ fn program_of(stream: &Value) -> &str {
 }
 
 fn is_ours(stream: &Value) -> bool {
-    text(&stream["properties"], "application.process.id") == std::process::id().to_string()
+    let p = &stream["properties"];
+    // PipeWire's ALSA plugin gives no process id, only the executable's name
+    let exe = std::env::current_exe().ok().and_then(|e| Some(e.file_name()?.to_string_lossy().into_owned()));
+    text(p, "application.process.id") == std::process::id().to_string()
+        || exe.is_some_and(|exe| text(p, "application.name") == format!("PipeWire ALSA [{exe}]"))
 }
 
 pub fn devices() -> Devices {
@@ -109,8 +113,21 @@ fn apply(source: &str, output: &str, default_output: &str) {
     }
 }
 
+/// Logging out or `kill` must not leave programs playing into the silent sink.
+fn stop_on_signal() {
+    use signal_hook::consts::{SIGHUP, SIGTERM};
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGHUP, SIGTERM]) else { return };
+    std::thread::spawn(move || {
+        if signals.forever().next().is_some() {
+            stop();
+            std::process::exit(0);
+        }
+    });
+}
+
 pub fn start(settings: &Settings) {
     remove_sink(); // left over if the app was killed
+    stop_on_signal();
     let (source, output) = (settings.source.clone(), settings.output.clone());
     let default_output = pactl(&["get-default-sink"]).unwrap_or_default();
     if source.starts_with("sink:") || source.starts_with("app:") {

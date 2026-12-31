@@ -21,6 +21,7 @@ cpal = "*"
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "*", features = ["blocking"] }
 serde_json = "*"
+signal-hook = "*"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "*"
