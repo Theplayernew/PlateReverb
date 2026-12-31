@@ -1,4 +1,5 @@
 //! Tray icon: switch the effect on or off, or quit. Windows and Linux.
+#[cfg(any(windows, target_os = "linux"))]
 use plate_reverb::standalone;
 
 #[cfg(any(windows, target_os = "linux"))]
