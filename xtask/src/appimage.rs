@@ -7,7 +7,7 @@ use std::path::Path;
 
 const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
 <rect width="256" height="256" rx="40" fill="#1c1c1e"/>
-<path d="M40 200V56M72 200V88M104 200V112M136 200V136M168 200V156M200 200V174" stroke="#e0a458" stroke-width="14" stroke-linecap="round"/>
+<path d="M40 200V56M72 200V88M104 200V112M136 200V136M168 200V156M200 200V174" stroke="#c4a052" stroke-width="14" stroke-linecap="round"/>
 </svg>
 "##;
 

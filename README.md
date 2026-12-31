@@ -11,11 +11,11 @@ From [Releases](https://github.com/Theplayernew/PlateReverb/releases/latest), ta
   - Windows: `C:\Program Files\Common Files\VST3`
   - macOS: `~/Library/Audio/Plug-Ins/VST3`
   - Linux: `~/.vst3`
-- `PlateReverb-Standalone-x86_64.AppImage` / `PlateReverb-Setup-x86_64.AppImage` (Linux): `chmod +x`, then run. No FUSE needed. Gear Lever can update them from the release's `.zsync` files.
+- `PlateReverb-Standalone-x86_64.AppImage` (Linux): `chmod +x`, then run. No FUSE needed. Gear Lever can update it from the release's `.zsync` file.
 
 On macOS, run `xattr -cr` on it if it won't open.
 
-The standalone uses your default input, so wear headphones. On Linux with ALSA, pass `--backend alsa --input-device <name>`.
+The standalone starts on your default input, so wear headphones. The gear button picks the source and output, and has the tray and startup options. On Linux it can also process what one program, or everything on an output, is playing (needs `pactl`).
 
 ## Use
 

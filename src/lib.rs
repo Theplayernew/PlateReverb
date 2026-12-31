@@ -3,6 +3,7 @@ pub mod engine;
 pub mod eq;
 mod preset;
 pub mod spectrum;
+pub mod standalone;
 pub mod update;
 
 use atomic_float::AtomicF32;

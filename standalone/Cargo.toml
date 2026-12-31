@@ -17,3 +17,10 @@ plate_reverb = { path = ".." }
 nice-plug = { version = "*", features = ["standalone"] }
 # scripts/sync.rs locks this to nice-plug's cpal
 cpal = "*"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "*", features = ["blocking"] }
+serde_json = "*"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "*"

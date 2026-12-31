@@ -1,4 +1,4 @@
-//! Builds the release files into target/dist: VST3, standalone and setup zips, plus AppImages on Linux.
+//! Builds the release files into target/dist: VST3, standalone and setup zips, plus a standalone AppImage on Linux.
 use crate::{appimage, zsync};
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
@@ -123,16 +123,11 @@ pub fn dist(root: &Path) -> Result<()> {
         // forks built by GitHub Actions point at their own releases
         let repo = std::env::var("GITHUB_REPOSITORY").unwrap_or_else(|_| "Theplayernew/PlateReverb".into());
         let repo = repo.replace('/', "|");
-        for (kind, binary, id, title) in [
-            ("Standalone", &app[0].1, "plate-reverb", "Plate Reverb"),
-            ("Setup", &setup, "plate-reverb-setup", "Plate Reverb Setup"),
-        ] {
-            let name = format!("PlateReverb-{kind}-{arch}.AppImage");
-            let path = out.join(&name);
-            let update_info = format!("gh-releases-zsync|{repo}|latest|{name}.zsync");
-            appimage::pack(&path, &runtime, binary, id, title, &update_info)?;
-            zsync::write(&path)?;
-        }
+        let name = format!("PlateReverb-Standalone-{arch}.AppImage");
+        let path = out.join(&name);
+        let update_info = format!("gh-releases-zsync|{repo}|latest|{name}.zsync");
+        appimage::pack(&path, &runtime, &app[0].1, "plate-reverb", "Plate Reverb", &update_info)?;
+        zsync::write(&path)?;
     }
     Ok(())
 }

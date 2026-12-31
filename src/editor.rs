@@ -3,6 +3,7 @@ use crate::engine;
 use crate::eq::{self, BandParams, BAND_KINDS, FREQ_MAX, FREQ_MIN, GAIN_RANGE_DB, NUM_BANDS};
 use crate::preset;
 use crate::spectrum::Analyzer;
+use crate::standalone::{self, Devices, OnOpen, Session, Settings};
 use crate::update::{Status, Updater};
 use crate::{PlateParams, Shared};
 use nice_plug::context::gui::GuiContext;
@@ -38,27 +39,27 @@ const fn rgb(c: u32) -> Color32 {
 }
 
 const DARK_PALETTE: Palette = Palette {
-    bg: rgb(0x2a2b28),
-    panel: rgb(0x363833),
-    field: rgb(0x1e1f1d),
-    rule: rgb(0x5c5f56),
-    ink: rgb(0xe2dfd3),
-    ink_soft: rgb(0xaaa89d),
-    knob: rgb(0x0e0f0e),
-    knob_hot: rgb(0x4a4d45),
-    knob_cap: rgb(0x1d1f1c),
+    bg: rgb(0x2a2825),
+    panel: rgb(0x37342f),
+    field: rgb(0x1f1d1a),
+    rule: rgb(0x615b4f),
+    ink: rgb(0xe8e2d3),
+    ink_soft: rgb(0xada595),
+    knob: rgb(0x100f0d),
+    knob_hot: rgb(0x4d483e),
+    knob_cap: rgb(0x1f1d19),
 };
 
 const LIGHT_PALETTE: Palette = Palette {
-    bg: rgb(0xbcbfb4),
-    panel: rgb(0xd3d5cb),
-    field: rgb(0xe4e6de),
-    rule: rgb(0x85897e),
-    ink: rgb(0x1d1f1c),
-    ink_soft: rgb(0x464942),
-    knob: rgb(0x1d1f1c),
-    knob_hot: rgb(0x464942),
-    knob_cap: rgb(0x2c2f2b),
+    bg: rgb(0xc3beb2),
+    panel: rgb(0xd9d5cb),
+    field: rgb(0xe9e6de),
+    rule: rgb(0x8a8373),
+    ink: rgb(0x1f1d19),
+    ink_soft: rgb(0x494439),
+    knob: rgb(0x1f1d19),
+    knob_hot: rgb(0x494439),
+    knob_cap: rgb(0x2f2c26),
 };
 
 static DARK: AtomicBool = AtomicBool::new(true);
@@ -91,12 +92,12 @@ fn toggle_theme(ctx: &egui::Context) {
 }
 
 const LAMP: Color32 = Color32::from_rgb(0xa8, 0x3a, 0x26);
-const VIZ_BG: Color32 = Color32::from_rgb(0x17, 0x1a, 0x19);
-const TRACE: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xe0);
-const SIGNAL: Color32 = Color32::from_rgb(0x72, 0xb3, 0x9c);
-const VIZ_MUTED: Color32 = Color32::from_rgb(0x8a, 0x92, 0x8c);
-const GRID: Color32 = Color32::from_rgb(0x29, 0x2e, 0x2c);
-const AXIS: Color32 = Color32::from_rgb(0x44, 0x4b, 0x48);
+const VIZ_BG: Color32 = Color32::from_rgb(0x1a, 0x18, 0x15);
+const TRACE: Color32 = Color32::from_rgb(0xee, 0xe9, 0xdc);
+const SIGNAL: Color32 = Color32::from_rgb(0xc4, 0xa0, 0x52);
+const VIZ_MUTED: Color32 = Color32::from_rgb(0x94, 0x8c, 0x7a);
+const GRID: Color32 = Color32::from_rgb(0x2e, 0x2a, 0x23);
+const AXIS: Color32 = Color32::from_rgb(0x4b, 0x45, 0x37);
 const SPEC_DB_MIN: f32 = -90.0;
 /// Bottom of the decay graph's level axis.
 const DECAY_DB_MIN: f32 = -60.0;
@@ -177,6 +178,33 @@ struct UiState {
     drag: Option<(Grab, f32, usize)>,
     /// A text field had the keyboard on the previous frame.
     typing: bool,
+    /// Present while the settings page is open (standalone only).
+    settings: Option<SettingsPage>,
+    /// Power state last written to the settings file.
+    saved_power: Option<bool>,
+    restored: bool,
+}
+
+struct SettingsPage {
+    saved: Settings,
+    devices: Devices,
+    /// Audio choice not yet applied.
+    source: String,
+    output: String,
+    error: Option<String>,
+}
+
+impl SettingsPage {
+    fn open() -> Self {
+        let saved = Settings::load();
+        SettingsPage {
+            devices: standalone::hooks().map(|h| (h.devices)()).unwrap_or_default(),
+            source: saved.source.clone(),
+            output: saved.output.clone(),
+            saved,
+            error: None,
+        }
+    }
 }
 
 impl UiState {
@@ -194,6 +222,9 @@ impl UiState {
         preset_error: None,
         drag: None,
         typing: false,
+        settings: None,
+        saved_power: None,
+        restored: false,
         }
     }
 }
@@ -223,6 +254,12 @@ impl NiceEguiApp for App {
         load_theme();
         setup_visuals(&ctx);
         self.gui = Some(gui);
+        if let Some(hooks) = standalone::hooks() {
+            let settings = Settings::load();
+            self.params.power_on.store(settings.initial_power(), Ordering::Relaxed);
+            standalone::set_power_switch(self.params.power_on.clone());
+            (hooks.tray)(settings.tray);
+        }
         Ok(())
     }
 
@@ -256,6 +293,24 @@ impl App {
             *level = peak.swap(0.0, Ordering::Relaxed).max(*level * fall);
         }
         let sr = shared.sample_rate.load(Ordering::Relaxed).max(8000.0);
+        if standalone::hooks().is_some() {
+            if !st.restored {
+                st.restored = true;
+                if let Some(session) = standalone::take_session() {
+                    preset::apply(&session.values, params, |p, v| edit(setter, &mut st.held, p, v));
+                    params.reverb_on.store(session.reverb_on, Ordering::Relaxed);
+                    params.power_on.store(session.power_on, Ordering::Relaxed);
+                    if let Ok(mut n) = params.preset_name.write() {
+                        *n = session.preset;
+                    }
+                }
+            }
+            let power = params.power_on.load(Ordering::Relaxed);
+            if st.saved_power != Some(power) {
+                st.saved_power = Some(power);
+                standalone::remember_power(power);
+            }
+        }
         let on = params.enabled();
         // keep the spectrum moving
         ui.ctx().request_repaint();
@@ -275,6 +330,8 @@ impl App {
                     let mut r = canvas.shrink(14.0);
                     let header = take_top(&mut r, 44.0);
                     take_top(&mut r, 6.0);
+                    let page = r;
+                    let show_settings = st.settings.is_some();
                     // left: displays and EQ; right: knobs
                     let (mut left, mut right) = split_h(r, 0.61, 10.0);
                     let viz = take_top(&mut left, 178.0);
@@ -305,56 +362,62 @@ impl App {
                     let ui = &mut body;
                     let presets = Rect::from_min_max(pos2(header.left() + 190.0, header.top()), pos2(header.right() - 460.0, header.bottom()));
                     let meter = Rect::from_min_size(pos2(header.right() - 450.0, header.center().y - 8.0), vec2(150.0, 16.0));
-                    decay_graph(ui, setter, viz, &*params, st, sr);
-                    reverb_strip(ui, setter, viz_strip, &*params, st);
                     paint_meter(ui.painter(), meter, st.levels);
                     preset_bar(ui, setter, presets, params, st);
-                    eq_graph(ui, setter, graph, &*params, st, sr);
-                    band_strip(ui, setter, strip, &*params, st);
+                    if !show_settings {
+                        decay_graph(ui, setter, viz, &*params, st, sr);
+                        reverb_strip(ui, setter, viz_strip, &*params, st);
+                        eq_graph(ui, setter, graph, &*params, st, sr);
+                        band_strip(ui, setter, strip, &*params, st);
 
-                    knob_panel(
-                        ui,
-                        setter,
-                        &mut st.held,
-                        row0,
-                        "Space",
-                        &[(&params.predelay, "Pre-delay"), (&params.time, "Time"), (&params.mix, "Mix")],
-                    );
-                    knob_panel(
-                        ui,
-                        setter,
-                        &mut st.held,
-                        row1,
-                        "Character",
-                        &[
-                            (&params.diffusion, "Diffusion"),
-                            (&params.density, "Density"),
-                            (&params.modulation, "Motion"),
-                            (&params.width, "Width"),
-                        ],
-                    );
-                    knob_panel(
-                        ui,
-                        setter,
-                        &mut st.held,
-                        row2,
-                        "Tone",
-                        &[
-                            (&params.damping, "Damping"),
-                            (&params.bandwidth, "Bandwidth"),
-                            (&params.deess, "De-ess"),
-                            (&params.lowcut, "Low cut"),
-                            (&params.highcut, "High cut"),
-                        ],
-                    );
+                        knob_panel(
+                            ui,
+                            setter,
+                            &mut st.held,
+                            row0,
+                            "Space",
+                            &[(&params.predelay, "Pre-delay"), (&params.time, "Time"), (&params.mix, "Mix")],
+                        );
+                        knob_panel(
+                            ui,
+                            setter,
+                            &mut st.held,
+                            row1,
+                            "Character",
+                            &[
+                                (&params.diffusion, "Diffusion"),
+                                (&params.density, "Density"),
+                                (&params.modulation, "Motion"),
+                                (&params.width, "Width"),
+                            ],
+                        );
+                        knob_panel(
+                            ui,
+                            setter,
+                            &mut st.held,
+                            row2,
+                            "Tone",
+                            &[
+                                (&params.damping, "Damping"),
+                                (&params.bandwidth, "Bandwidth"),
+                                (&params.deess, "De-ess"),
+                                (&params.lowcut, "Low cut"),
+                                (&params.highcut, "High cut"),
+                            ],
+                        );
+                    }
 
                     let ui = ui_top;
                     if !on {
                         grey_out(ui);
                     }
                     let mut top = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+                    if show_settings {
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(page.shrink(10.0)));
+                        settings_page(&mut child, params, st);
+                    }
                     power_button(&mut top, power, params);
-                    update_button(&mut top, header, &st.updater);
+                    update_button(&mut top, header, st);
         }
         resize_corner(ui, screen);
 
@@ -623,8 +686,15 @@ fn paint_header(ui: &egui::Ui, r: Rect) {
     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Plate Reverb", font(23.0), pal().ink);
 }
 
-fn update_button(ui: &mut egui::Ui, r: Rect, updater: &Updater) {
+fn update_button(ui: &mut egui::Ui, r: Rect, st: &mut UiState) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    if standalone::hooks().is_some() && gear_button(&mut child, st.settings.is_some()) {
+        st.settings = match st.settings {
+            Some(_) => None,
+            None => Some(SettingsPage::open()),
+        };
+    }
+    let updater = &st.updater;
     let status = updater.status();
     let (label, enabled) = match &status {
         Status::Idle => ("Check for updates".to_string(), true),
@@ -650,6 +720,97 @@ fn update_button(ui: &mut egui::Ui, r: Rect, updater: &Updater) {
     let other = if DARK.load(Ordering::Relaxed) { "Light" } else { "Dark" };
     if child.button(other).clicked() {
         toggle_theme(child.ctx());
+    }
+}
+
+fn gear_button(ui: &mut egui::Ui, open: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let resp = resp.on_hover_text(if open { "Close settings" } else { "Settings" });
+    let c = r.center();
+    let col = if open || resp.hovered() { SIGNAL } else { pal().ink_soft };
+    let p = ui.painter();
+    p.circle_stroke(c, 6.0, Stroke::new(3.0, col));
+    for i in 0..8 {
+        let a = i as f32 / 8.0 * 2.0 * PI;
+        let dir = vec2(a.cos(), a.sin());
+        p.line_segment([c + dir * 6.5, c + dir * 10.0], Stroke::new(3.0, col));
+    }
+    resp.clicked()
+}
+
+fn device_list(ui: &mut egui::Ui, id: &str, chosen: &mut String, list: &[(String, String)]) {
+    let label = list
+        .iter()
+        .find(|(value, _)| value == chosen)
+        .map_or_else(|| format!("{chosen} (not available)"), |(_, label)| label.clone());
+    egui::ComboBox::from_id_salt(id).width(420.0).selected_text(label).show_ui(ui, |ui| {
+        for (value, label) in list {
+            ui.selectable_value(chosen, value.clone(), label.as_str());
+        }
+    });
+}
+
+fn settings_page(ui: &mut egui::Ui, params: &PlateParams, st: &mut UiState) {
+    let Some(page) = &mut st.settings else { return };
+    ui.spacing_mut().item_spacing.y = 10.0;
+
+    ui.heading("Audio");
+    ui.label("Source");
+    device_list(ui, "source", &mut page.source, &page.devices.sources);
+    ui.label("Play through");
+    device_list(ui, "output", &mut page.output, &page.devices.outputs);
+    ui.label(if cfg!(target_os = "linux") {
+        "A program is listed while it is playing. Use headphones with a microphone."
+    } else {
+        "Capturing programs or speakers is only available on Linux. Use headphones with a microphone."
+    });
+    ui.horizontal(|ui| {
+        let changed = page.source != page.saved.source || page.output != page.saved.output;
+        if ui.add_enabled(changed, egui::Button::new("Apply and restart")).clicked() {
+            let mut settings = Settings::load();
+            settings.source = page.source.clone();
+            settings.output = page.output.clone();
+            settings.save();
+            let session = Session {
+                values: preset::capture(params),
+                preset: params.preset_name.read().map(|n| n.clone()).unwrap_or_default(),
+                reverb_on: params.reverb_on.load(Ordering::Relaxed),
+                power_on: params.power_on.load(Ordering::Relaxed),
+            };
+            page.error = standalone::restart(session).err();
+        }
+        if ui.button("Refresh list").clicked() {
+            page.devices = standalone::hooks().map(|h| (h.devices)()).unwrap_or_default();
+        }
+    });
+
+    ui.add_space(12.0);
+    ui.heading("App");
+    let mut settings = Settings::load();
+    let mut changed = false;
+    if cfg!(any(windows, target_os = "linux")) && ui.checkbox(&mut settings.tray, "Tray icon").changed() {
+        if let Some(hooks) = standalone::hooks() {
+            (hooks.tray)(settings.tray);
+        }
+        changed = true;
+    }
+    if ui.checkbox(&mut settings.autostart, "Open at startup").changed() {
+        match standalone::set_autostart(settings.autostart) {
+            Ok(()) => changed = true,
+            Err(e) => page.error = Some(e),
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label("Effect when opened");
+        for (value, label) in [(OnOpen::Last, "As last time"), (OnOpen::On, "On"), (OnOpen::Off, "Off")] {
+            changed |= ui.radio_value(&mut settings.on_open, value, label).changed();
+        }
+    });
+    if changed {
+        settings.save();
+    }
+    if let Some(e) = &page.error {
+        ui.colored_label(ui.visuals().error_fg_color, e);
     }
 }
 
@@ -705,8 +866,30 @@ fn paint_node(p: &egui::Painter, c: Pos2, number: usize, selected: bool, hovered
     p.text(c, Align2::CENTER_CENTER, format!("{number}"), font(10.0), if selected { VIZ_BG } else { col });
 }
 
+/// Lowest onset level the graph goes to; below it the nodes would leave the plot.
+const LEVEL_MIN_DB: f32 = -30.0;
+
+/// Wet level in dB at a mix setting (equal-power law, as in the engine).
+fn level_of(mix: f32) -> f32 {
+    (20.0 * (mix * PI * 0.5).sin().max(1e-6).log10()).clamp(LEVEL_MIN_DB, 0.0)
+}
+
+fn mix_of(db: f32) -> f32 {
+    10f32.powf(db.clamp(LEVEL_MIN_DB, 0.0) / 20.0).asin() / (PI * 0.5)
+}
+
+/// How far below the onset each node sits, in dB.
+fn drop_of(grab: Grab) -> f32 {
+    match grab {
+        Grab::PreDelay => 0.0,
+        Grab::Time => 20.0,
+        Grab::Damping => 30.0,
+    }
+}
+
 /// The decay curve (level against time), drawn like the EQ graph. Node 1 sets the pre-delay,
-/// node 2 the reverb time and node 3 the damping.
+/// node 2 the reverb time and node 3 the damping;
+/// dragging any of them up or down sets the mix.
 fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateParams, st: &mut UiState, sr: f32) {
     let p = ui.painter().clone();
     display_frame(&p, r);
@@ -743,11 +926,13 @@ fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateP
         p.text(pos2(plot.right() + 5.0, yy), Align2::LEFT_CENTER, format!("{db}"), font(10.0), VIZ_MUTED);
     }
 
-    // an exponential decay is a straight line in dB; it can run past the right edge
-    let start = pos2(x(pd), y(0.0));
+    // an exponential decay is a straight line in dB; it can run past the right edge.
+    // It starts at the wet level, so its height is the mix.
+    let level = level_of(params.mix.value());
+    let start = pos2(x(pd), y(level));
     let tail = |time: f32| {
-        let end = (pd + time).min(t_max);
-        pos2(x(end), y(DECAY_DB_MIN * (end - pd) / time))
+        let end = (pd + time * (1.0 - level / DECAY_DB_MIN)).min(t_max);
+        pos2(x(end), y(level + DECAY_DB_MIN * (end - pd) / time))
     };
     let (end, high_end) = (tail(rt), tail(rt_high));
     fill_under(ui, &[start, end], plot.bottom(), SIGNAL.gamma_multiply(0.38), SIGNAL.gamma_multiply(0.02));
@@ -756,20 +941,21 @@ fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateP
     p.add(Shape::line(curve.clone(), Stroke::new(5.0, TRACE.gamma_multiply(0.12))));
     p.add(Shape::line(curve, Stroke::new(1.8, TRACE)));
 
-    // nodes: at the onset, halfway down the decay, and three quarters down the high band
+    // nodes: at the onset, a third down the decay, and halfway down the high band
     let nodes = [
         (Grab::PreDelay, start, &params.predelay),
-        (Grab::Time, pos2(x(pd + rt * 0.5), y(DECAY_DB_MIN * 0.5)), &params.time),
-        (Grab::Damping, pos2(x(pd + rt_high * 0.75), y(DECAY_DB_MIN * 0.75)), &params.damping),
+        (Grab::Time, pos2(x(pd + rt / 3.0), y(level - drop_of(Grab::Time))), &params.time),
+        (Grab::Damping, pos2(x(pd + rt_high * 0.5), y(level - drop_of(Grab::Damping))), &params.damping),
     ];
     for (i, (grab, c, param)) in nodes.into_iter().enumerate() {
         let hit = Rect::from_center_size(c, vec2(22.0, 22.0));
-        let cursor = egui::CursorIcon::ResizeHorizontal;
+        let cursor = egui::CursorIcon::Move;
         let resp = ui
             .interact(hit, egui::Id::unique(("decay_node", i)), Sense::click_and_drag())
             .on_hover_and_drag_cursor(cursor);
         if resp.drag_started() {
             setter.begin_set_parameter(param);
+            setter.begin_set_parameter(&params.mix);
             st.drag = Some((grab, step, ticks));
         }
         let held = st.drag.is_some_and(|(g, ..)| g == grab);
@@ -777,17 +963,24 @@ fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateP
             let t = (pos.x - plot.left()) / plot.width() * t_max;
             let value = match grab {
                 Grab::PreDelay => (t * 1000.0).clamp(0.0, 250.0),
-                Grab::Time => ((t - pd) / 0.5).clamp(0.1, 20.0),
-                Grab::Damping => damping_for(((t - pd) / 0.75).max(0.0) as f64, rt as f64, sr as f64),
+                Grab::Time => ((t - pd) * 3.0).clamp(0.1, 20.0),
+                Grab::Damping => damping_for(((t - pd) * 2.0).max(0.0) as f64, rt as f64, sr as f64),
             };
             setter.set_parameter(param, value);
+            // a purely sideways drag leaves the mix alone
+            if resp.total_drag_delta().is_some_and(|d| d.y.abs() > 1.0) {
+                let db = (pos.y - plot.top()) / plot.height() * DECAY_DB_MIN;
+                setter.set_parameter(&params.mix, mix_of(db + drop_of(grab)));
+            }
         }
         if held && resp.drag_stopped() {
             st.drag = None;
             setter.end_set_parameter(param);
+            setter.end_set_parameter(&params.mix);
         }
         if resp.double_clicked() {
             edit(setter, &mut st.held, param, param.default_normalized_value());
+            edit(setter, &mut st.held, &params.mix, params.mix.default_normalized_value());
         }
         if resp.hovered() {
             let scroll = wheel(ui);
@@ -800,9 +993,9 @@ fn decay_graph(ui: &mut egui::Ui, setter: &ParamSetter, r: Rect, params: &PlateP
             st.node = i;
         }
         let resp = resp.on_hover_text(match grab {
-            Grab::PreDelay => "Pre-delay: drag sideways or scroll, double-click to reset",
-            Grab::Time => "Reverb time: drag sideways or scroll, double-click to reset",
-            Grab::Damping => "Damping: drag sideways or scroll, double-click to reset",
+            Grab::PreDelay => "Pre-delay: drag sideways (up and down for mix) or scroll, double-click to reset",
+            Grab::Time => "Reverb time: drag sideways (up and down for mix) or scroll, double-click to reset",
+            Grab::Damping => "Damping: drag sideways (up and down for mix) or scroll, double-click to reset",
         });
         paint_node(&p, c, i + 1, held || st.node == i, resp.hovered(), SIGNAL);
     }
